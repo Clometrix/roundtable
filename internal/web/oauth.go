@@ -133,19 +133,19 @@ func (s *Server) routeOAuth(mux *http.ServeMux) {
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{
-			"issuer":                                s.base,
-			"authorization_endpoint":                s.base + "/oauth/authorize",
-			"token_endpoint":                        s.base + "/oauth/token",
-			"registration_endpoint":                 s.base + "/oauth/register",
-			"revocation_endpoint":                   s.base + "/oauth/revoke",
-			"response_types_supported":              []string{"code"},
-			"grant_types_supported":                 []string{"authorization_code", "refresh_token"},
-			"code_challenge_methods_supported":      []string{"S256"},
-			"token_endpoint_auth_methods_supported": []string{"none"},
-			"scopes_supported":                      []string{"chat:read", "chat:write"},
-			"client_id_metadata_document_supported": true,
+			"issuer":                                         s.base,
+			"authorization_endpoint":                         s.base + "/oauth/authorize",
+			"token_endpoint":                                 s.base + "/oauth/token",
+			"registration_endpoint":                          s.base + "/oauth/register",
+			"revocation_endpoint":                            s.base + "/oauth/revoke",
+			"response_types_supported":                       []string{"code"},
+			"grant_types_supported":                          []string{"authorization_code", "refresh_token"},
+			"code_challenge_methods_supported":               []string{"S256"},
+			"token_endpoint_auth_methods_supported":          []string{"none"},
+			"scopes_supported":                               []string{"chat:read", "chat:write"},
+			"client_id_metadata_document_supported":          true,
 			"authorization_response_iss_parameter_supported": true,
-			"service_documentation":                 s.base + "/",
+			"service_documentation":                          s.base + "/",
 		})
 	}
 	mux.HandleFunc("/.well-known/oauth-authorization-server", asMeta)
@@ -333,8 +333,8 @@ button{margin-top:16px;width:100%;padding:12px;font-size:16px;font-weight:600;bo
 
 type pageData struct {
 	Nonce, ClientName, RedirectHost, Host, Error, Fatal, Licence string
-	Loopback                                                    bool
-	Hidden                                                      map[string]string
+	Loopback                                                     bool
+	Hidden                                                       map[string]string
 }
 
 func (s *Server) renderPage(w http.ResponseWriter, code int, d pageData, formTarget string) {
