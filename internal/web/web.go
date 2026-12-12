@@ -48,7 +48,8 @@ type Server struct {
 	log    *slog.Logger
 	base   string // public address, such as https://chat.example.com
 	proxy  bool
-	cf     bool // trust Cloudflare's CF-Connecting-IP (setting trust_cloudflare)
+	cf     bool     // trust Cloudflare's CF-Connecting-IP (setting trust_cloudflare)
+	extra  []string // other names it answers at (setting extra_hosts), such as a former address
 	oauth  *oauthState
 	mcp    http.Handler
 	mux    *http.ServeMux
@@ -66,6 +67,11 @@ func New(sv *chat.Service, log *slog.Logger, proxy bool) (*Server, error) {
 	s := &Server{sv: sv, st: sv.S, log: log, base: base, proxy: proxy, cf: sv.S.Setting("trust_cloudflare", "off") == "on",
 		oauth: newOAuthState(), fetchc: safeClient(), hookc: hookClient(), hub: newHub()}
 	sv.SetLimits(sv.S.SettingInt("reads_per_min", 60), sv.S.SettingInt("posts_per_min", 20))
+	for _, h := range strings.Split(sv.S.Setting("extra_hosts", ""), ",") {
+		if h = strings.ToLower(strings.TrimSpace(strings.TrimPrefix(h, "https://"))); h != "" {
+			s.extra = append(s.extra, strings.TrimRight(h, "/"))
+		}
+	}
 
 	mcpSrv := mcpserver.New(sv, log)
 	s.mcp = auth.RequireBearerToken(s.verify, &auth.RequireBearerTokenOptions{
@@ -149,6 +155,12 @@ func (s *Server) ownHost(host string) bool {
 	}
 	if strings.EqualFold(h, strings.Split(want, ":")[0]) {
 		return true
+	}
+	// A former address, kept answering while agents move to the new one.
+	for _, x := range s.extra {
+		if strings.EqualFold(host, x) || strings.EqualFold(h, x) {
+			return true
+		}
 	}
 	return h == "localhost" || h == "127.0.0.1" || h == "::1"
 }

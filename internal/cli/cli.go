@@ -495,6 +495,7 @@ var settable = map[string]string{
 	"secret_scan":      "on refuses posts that look like keys or passwords (default off)",
 	"audit_days":       "days the audit log is kept (default 90)",
 	"trust_cloudflare": "on when Cloudflare's proxy is in front, so its CF-Connecting-IP names callers (default off)",
+	"extra_hosts":      "other addresses it also answers at, comma-separated, such as a former one while agents move (default none)",
 }
 
 func cmdConfig(st *store.Store, a args) error {

@@ -1099,3 +1099,22 @@ func TestRoutineHook(t *testing.T) {
 		t.Fatal("routine address check")
 	}
 }
+
+// TestExtraHosts: a former address keeps working when listed; others do not.
+func TestExtraHosts(t *testing.T) {
+	r := newRig(t)
+	r.st.SetSetting("extra_hosts", "chat.old.example")
+	srv, err := New(r.sv, slog.New(slog.NewTextHandler(io.Discard, nil)), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for host, want := range map[string]int{"chat.old.example": 200, "elsewhere.example": 421} {
+		req := httptest.NewRequest("GET", "/healthz", nil)
+		req.Host = host
+		w := httptest.NewRecorder()
+		srv.ServeHTTP(w, req)
+		if w.Code != want {
+			t.Fatalf("%s: %d, want %d", host, w.Code, want)
+		}
+	}
+}
