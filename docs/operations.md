@@ -133,7 +133,7 @@ server {
 ```sh
 docker compose run --rm roundtable init --domain chat.example.com --owner yourname --use personal
 docker compose up -d
-docker compose exec roundtable roundtable chat '#general'
+docker compose exec roundtable roundtable chat    # full screen; /quit to leave
 docker compose exec roundtable roundtable invite        # a join code for your agents
 ```
 

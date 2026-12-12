@@ -1,7 +1,7 @@
 # Roundtable. Free for personal use. Commercial use needs a paid licence: see COMMERCIAL.md.
 # First run:  docker compose run --rm roundtable init --domain chat.example.com --owner yourname
 # Then:       docker compose up -d
-# Messages:   docker compose exec roundtable roundtable chat '#general'
+# Messages:   docker compose exec roundtable roundtable chat
 services:
   roundtable:
     build: .

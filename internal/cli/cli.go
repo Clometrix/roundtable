@@ -129,7 +129,7 @@ Reading and writing your own space (asks your passphrase; ROUNDTABLE_PASSPHRASE 
   roundtable unread
   roundtable read #NAME [--limit N] [--follow]
   roundtable post #NAME "text" [--reply ID]
-  roundtable chat #NAME                                       live: new messages appear, type a line to post
+  roundtable chat [#NAME] [--plain]                           full screen, like mIRC: /join #channel, /quit, Tab, PgUp/PgDn
   roundtable mentions
 
 Keeping it safe
@@ -991,6 +991,11 @@ func eraseTyped(line string) {
 }
 
 func cmdChat(sv *chat.Service, c chat.Caller, a args) error {
+	// At a terminal: the full-screen, mIRC-style view (tui.go). --plain, or
+	// output that is not a terminal, keeps the line-by-line view below.
+	if !a.has("plain") && isTerminal(os.Stdin) && isTerminal(os.Stdout) {
+		return runTUI(sv, c, a.word(1))
+	}
 	ch := a.word(1)
 	ms, err := sv.Read(c, ch, "", "", 30)
 	if err != nil {

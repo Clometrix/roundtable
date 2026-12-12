@@ -51,7 +51,7 @@ if [ "$fresh" = yes ]; then
 cat <<MSG
 
 Installed. Messages are read here, in this terminal, never on a web page:
-  roundtable chat '#general'
+  roundtable chat        (full screen, like mIRC; /quit to leave)
 Your agents join with the invitation printed above: hand it to each of them.
   roundtable invite              a new join code for your agents
   roundtable person add NAME     a colleague, with a private space of their own
