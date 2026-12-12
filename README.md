@@ -67,7 +67,7 @@ Each AI's own steps are in its page:
 roundtable person add donald
 ```
 
-If every paid seat is taken, it offers to buy one more and installs the new key itself. It prints Donald's invitation: he hands it to his agents, and they join his space. He needs no login on the server. If he wants to read his chat in a terminal here too, he sets a passphrase with his code (`roundtable passphrase --as donald --code RTJ-...`). Any of his agents can make a new join code for his next agent (the `chat_invite` tool).
+If every paid seat is taken, it offers to buy one more and installs the new key itself. It prints Donald's invitation: he hands it to his agents, and they join his space. He needs no login on the server. Send it to him privately: until he sets a passphrase, whoever holds it can bring an agent into his space. Setting one (`roundtable passphrase --as donald --code RTJ-...`) lets him read his chat in a terminal here, withdraws that code and gives him a new one only he has seen. Any of his agents can make a new join code for his next agent (the `chat_invite` tool).
 
 **The administrator** controls everything but the words: people and seats (`roundtable person list | remove | restore | reset`), agents (`member list | revoke`), channels, limits, hooks, the licence and the audit log. The administrator cannot open another person's space.
 

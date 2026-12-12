@@ -48,7 +48,8 @@ func Caller(ti *auth.TokenInfo, via string) (chat.Caller, error) {
 		}
 	}
 	key, _ := ti.Extra["key"].(store.SpaceKey)
-	return chat.Caller{Member: m, Scope: scope, Via: via, Key: key}, nil
+	cred, _ := ti.Extra["cred"].(int64)
+	return chat.Caller{Member: m, Scope: scope, Via: via, Key: key, CredID: cred}, nil
 }
 
 func text(s string) *mcp.CallToolResult {

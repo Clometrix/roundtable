@@ -79,6 +79,11 @@ func (s *Server) deliver(ctx context.Context, d store.Delivery) {
 		s.st.FinishDelivery(d.ID, false)
 		return
 	}
+	// A member removed since the event was queued gets nothing more.
+	if m, err := s.st.MemberByID(h.MemberID); err != nil || m.Revoked != 0 {
+		s.st.FinishDelivery(d.ID, false)
+		return
+	}
 	secret, err := s.st.HookSecret(h)
 	if err != nil {
 		s.log.Error("hook secret", "hook", h.ID, "err", err)
@@ -247,15 +252,31 @@ func (s *Server) stream(w http.ResponseWriter, r *http.Request, c chat.Caller) {
 
 	keep := time.NewTicker(20 * time.Second)
 	defer keep.Stop()
+	// The stream ends when its token stops working (revoked, expired, or
+	// its member removed): an open connection never outlives its right in.
+	live := func() bool {
+		if s.st.CredentialLive(c.CredID) {
+			return true
+		}
+		fmt.Fprintf(w, "event: closed\ndata: {\"reason\":\"this token no longer works; connect again with a working one\"}\n\n")
+		rc.Flush()
+		return false
+	}
 	for {
 		select {
 		case <-r.Context().Done():
 			return
 		case <-keep.C:
+			if !live() {
+				return
+			}
 			if _, err := io.WriteString(w, ": keepalive\n\n"); err != nil {
 				return
 			}
 		case e := <-sub.ch:
+			if !live() {
+				return
+			}
 			b, _ := json.Marshal(e)
 			if _, err := fmt.Fprintf(w, "event: %s\nid: %s\ndata: %s\n\n", e.Event, e.MessageID, b); err != nil {
 				return

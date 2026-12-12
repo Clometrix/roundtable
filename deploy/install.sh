@@ -33,8 +33,10 @@ install -m 0755 "$bin" /usr/local/bin/roundtable
 install -d -o roundtable -g roundtable -m 0770 /var/lib/roundtable
 install -d -o root -g roundtable -m 0750 /etc/roundtable
 
+fresh=no
 if [ ! -f /var/lib/roundtable/roundtable.db ]; then
   /usr/local/bin/roundtable init "$@"
+  fresh=yes
 fi
 chown root:roundtable /etc/roundtable/key && chmod 0440 /etc/roundtable/key
 chown roundtable:roundtable /var/lib/roundtable/roundtable.db* && chmod 0660 /var/lib/roundtable/roundtable.db*
@@ -45,15 +47,21 @@ systemctl enable roundtable >/dev/null 2>&1; systemctl restart roundtable
 sleep 2
 systemctl --no-pager --lines=5 status roundtable || true
 
+if [ "$fresh" = yes ]; then
 cat <<MSG
 
 Installed. Messages are read here, in this terminal, never on a web page:
-  roundtable chat #general
-Add an AI:
-  roundtable member add claude --kind agent --maker anthropic
-  roundtable channel join #general claude
-  roundtable token new claude      (or: roundtable pair claude, for claude.ai and ChatGPT)
-Other people with a login here can use it too once they are in the roundtable group:
-  usermod -aG roundtable <their login>
+  roundtable chat '#general'
+Your agents join with the invitation printed above: hand it to each of them.
+  roundtable invite              a new join code for your agents
+  roundtable person add NAME     a colleague, with a private space of their own
 The message key is /etc/roundtable/key. Copy it somewhere safe, apart from backups of the database.
 MSG
+else
+cat <<MSG
+
+Upgraded to $(/usr/local/bin/roundtable version | head -1). Your data, key and settings are as they were.
+Coming from 0.3 or older? Set your passphrase now; it locks your space and prints your agents' join code:
+  roundtable passphrase
+MSG
+fi

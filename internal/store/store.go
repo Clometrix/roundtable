@@ -515,6 +515,28 @@ func (s *Store) CheckSecret(secret string, kinds ...string) (Credential, Member,
 	return c, m, nil
 }
 
+// CredentialLive says whether a credential still lets its member in: not
+// revoked, not expired, its member not revoked. Long-lived connections (the
+// event stream) ask it as they go.
+func (s *Store) CredentialLive(id int64) bool {
+	var n int
+	s.DB.QueryRow(`SELECT COUNT(*) FROM credentials c JOIN members m ON m.id = c.member_id
+		WHERE c.id = ? AND c.revoked = 0 AND (c.expires = 0 OR c.expires > ?) AND m.revoked = 0`, id, Now()).Scan(&n)
+	return n == 1
+}
+
+// SpendCredential revokes a one-use credential (a refresh token) and says
+// whether this call was the one that did: of two requests racing with the
+// same token, only one wins.
+func (s *Store) SpendCredential(id int64) bool {
+	res, err := s.DB.Exec(`UPDATE credentials SET revoked = ? WHERE id = ? AND revoked = 0`, Now(), id)
+	if err != nil {
+		return false
+	}
+	n, _ := res.RowsAffected()
+	return n == 1
+}
+
 // RevokeCredential stops one credential working.
 func (s *Store) RevokeCredential(id int64) error {
 	_, err := s.DB.Exec(`UPDATE credentials SET revoked = ? WHERE id = ? AND revoked = 0`, Now(), id)
@@ -1009,6 +1031,9 @@ func (s *Store) Sweep() (int64, error) {
 	s.PruneCredentials()
 	s.PruneWraps()
 	s.DB.Exec(`DELETE FROM deliveries WHERE state <> 'queued' AND created < ?`, now-7*86_400_000)
+	// Payloads of finished calls are wiped when they finish (0.4.1); this
+	// clears any left by older versions.
+	s.DB.Exec(`UPDATE deliveries SET payload = x'' WHERE state <> 'queued' AND length(payload) > 0`)
 	return n, nil
 }
 
@@ -1040,7 +1065,8 @@ func (s *Store) ResealAll(batch int, progress func(done int)) (int, error) {
 		}
 		rows.Close()
 		if len(todo) == 0 {
-			return done, nil
+			n, err := s.resealOthers(cur)
+			return done + n, err
 		}
 		tx, err := s.DB.Begin()
 		if err != nil {
@@ -1070,6 +1096,91 @@ func (s *Store) ResealAll(batch int, progress func(done int)) (int, error) {
 			progress(done)
 		}
 	}
+}
+
+// resealOthers re-seals, under the current key, everything else the server
+// key seals: hook secrets, queued hook events, the server's own secret
+// settings, and the server-key wraps of spaces from before 0.4.0. After a
+// rotation nothing then needs an older key line except old backups.
+func (s *Store) resealOthers(cur byte) (int, error) {
+	type item struct {
+		table, col, where string
+		id                any
+		aad               []byte
+		sealed            []byte
+		hexed             bool
+	}
+	var todo []item
+	collect := func(q string, f func(*sql.Rows) (item, error)) error {
+		rows, err := s.DB.Query(q)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			it, err := f(rows)
+			if err != nil {
+				return err
+			}
+			if len(it.sealed) > 0 && it.sealed[0] != cur {
+				todo = append(todo, it)
+			}
+		}
+		return rows.Err()
+	}
+	if err := collect(`SELECT id, member_id, secret FROM hooks`, func(r *sql.Rows) (item, error) {
+		var id, member int64
+		var b []byte
+		err := r.Scan(&id, &member, &b)
+		return item{table: "hooks", col: "secret", where: "id", id: id, aad: hookAAD(member), sealed: b}, err
+	}); err != nil {
+		return 0, err
+	}
+	if err := collect(`SELECT id, payload FROM deliveries WHERE state = 'queued'`, func(r *sql.Rows) (item, error) {
+		var id string
+		var b []byte
+		err := r.Scan(&id, &b)
+		return item{table: "deliveries", col: "payload", where: "id", id: id, aad: []byte("delivery|" + id), sealed: b}, err
+	}); err != nil {
+		return 0, err
+	}
+	if err := collect(`SELECT id, space_id, wrapped FROM space_wraps WHERE kind = 'legacy'`, func(r *sql.Rows) (item, error) {
+		var id, sp int64
+		var b []byte
+		err := r.Scan(&id, &sp, &b)
+		return item{table: "space_wraps", col: "wrapped", where: "id", id: id, aad: wrapAAD(sp, "legacy", ""), sealed: b}, err
+	}); err != nil {
+		return 0, err
+	}
+	for _, k := range []string{"install_secret", "licence_order_token"} {
+		v := s.Setting(k, "")
+		if raw, err := hex.DecodeString(v); err == nil && len(raw) > 0 && raw[0] != cur {
+			todo = append(todo, item{table: "settings", col: "value", where: "key", id: k, aad: []byte("setting|" + k), sealed: raw, hexed: true})
+		}
+	}
+	tx, err := s.DB.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	for _, it := range todo {
+		plain, err := s.Keys.Open(it.sealed, it.aad)
+		if err != nil {
+			return 0, fmt.Errorf("%s %v: %w", it.table, it.id, err)
+		}
+		sealed, err := s.Keys.Seal(plain, it.aad)
+		if err != nil {
+			return 0, err
+		}
+		var v any = sealed
+		if it.hexed {
+			v = hex.EncodeToString(sealed)
+		}
+		if _, err := tx.Exec(`UPDATE `+it.table+` SET `+it.col+` = ? WHERE `+it.where+` = ?`, v, it.id); err != nil {
+			return 0, err
+		}
+	}
+	return len(todo), tx.Commit()
 }
 
 // Backup writes a consistent copy of the database to path. Bodies stay

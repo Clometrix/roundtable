@@ -143,7 +143,7 @@ func cmdPerson(st *store.Store, sv *chat.Service, c chat.Caller, a args) error {
 		}
 		st.Audit(c.Member.ID, "person-add", m.Name, "cli")
 		fmt.Printf("Added %s, with a private space of their own and a #general channel in it.\n", m.Name)
-		fmt.Printf("Send them the invitation below. They can hand it straight to their AI agents, which join by themselves.\nTo read their chat in a terminal here too, they set a passphrase with it: roundtable passphrase --as %s --code CODE\n", m.Name)
+		fmt.Printf("Send them the invitation below, privately: until they set a passphrase, whoever holds it can bring an agent into their space.\nThey can hand it straight to their AI agents, which join by themselves. To read their chat in a terminal here, and to withdraw this code\nfor one only they see, they set a passphrase with it: roundtable passphrase --as %s --code CODE\n", m.Name)
 		printInvite(st, m.Name, code)
 		return nil
 
@@ -245,7 +245,14 @@ func cmdPassphrase(st *store.Store, sv *chat.Service, me store.Member, a args) e
 		return errors.New("agents have tokens, not passphrases")
 	}
 	var key store.SpaceKey
+	first := !st.HasPassphrase(me.SpaceID)
 	if code := a.get("code", ""); code != "" {
+		// A join code sets the first passphrase only. Agents can make codes,
+		// so a code that could replace a passphrase would let anyone handed
+		// one take over the space at the terminal.
+		if !first {
+			return fmt.Errorf("%s already has a passphrase; change it with roundtable passphrase, which asks for the current one", me.Name)
+		}
 		inv, k, err := st.UseInvite(code)
 		if err != nil || inv.SpaceID != me.SpaceID {
 			return fmt.Errorf("that is not a working join code for %s's space", me.Name)
@@ -262,35 +269,47 @@ func cmdPassphrase(st *store.Store, sv *chat.Service, me store.Member, a args) e
 	if err != nil {
 		return err
 	}
-	upgrading := !st.HasPassphrase(me.SpaceID)
 	orphans := st.Orphans(me.SpaceID)
 	if err := st.SetPassphrase(me.SpaceID, key, pass); err != nil {
 		return err
 	}
 	st.Audit(me.ID, "passphrase", "", "cli")
 	fmt.Printf("Passphrase set for %s. Your space now opens only with it or with your agents' tokens.\n", me.Name)
-	if !upgrading || len(orphans) == 0 {
+	if !first {
 		return nil
 	}
-	fmt.Println("\nThese connections were made before 0.4.0 and not used since, so they could not open the locked space. They are revoked:")
-	for _, o := range orphans {
-		label := o.Label
-		if label == "" {
-			label = o.Kind
+	if len(orphans) > 0 && st.Setting("spaces_ready", "") != "init" {
+		fmt.Println("\nThese connections were made before 0.4.0 and not used since, so they could not open the locked space. They are revoked:")
+		for _, o := range orphans {
+			label := o.Label
+			if label == "" {
+				label = o.Kind
+			}
+			fmt.Printf("  %s (%s, id %d)\n", o.Member, label, o.ID)
 		}
-		fmt.Printf("  %s (%s, id %d)\n", o.Member, label, o.ID)
 	}
-	fmt.Println("\nReconnect them with this invitation:")
+	// The first passphrase also withdraws every join code made before it,
+	// the one in the invitation the administrator printed included: from
+	// now on only this person, and their agents, hand out codes.
+	st.RevokeInvites(me.SpaceID)
 	code, _, err := sv.NewInvite(chat.Caller{Member: me, Scope: "rw", Via: "cli", Key: key})
 	if err != nil {
 		return err
 	}
+	fmt.Println("\nEarlier join codes are withdrawn (agents that already joined keep working). Your agents join with this one, which only you have seen:")
 	printInvite(st, me.Name, code)
 	return nil
 }
 
-// cmdInvite makes a join code for the acting person's own agents.
-func cmdInvite(st *store.Store, sv *chat.Service, c chat.Caller) error {
+// cmdInvite makes a join code for the acting person's own agents, or with
+// --withdraw stops every code of their space.
+func cmdInvite(st *store.Store, sv *chat.Service, c chat.Caller, a args) error {
+	if a.has("withdraw") {
+		st.RevokeInvites(c.Member.SpaceID)
+		st.Audit(c.Member.ID, "invite-withdraw", "", "cli")
+		fmt.Println("Every join code for your space is withdrawn. Agents that already joined keep working.")
+		return nil
+	}
 	code, _, err := sv.NewInvite(c)
 	if err != nil {
 		return err

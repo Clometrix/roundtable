@@ -34,6 +34,7 @@ type fakeServer struct {
 	state   string
 	paid    bool
 	issued  int
+	gone    string // "unknown": the licence server has no such licence; "proxy": a 404 from something in front
 }
 
 func (f *fakeServer) key() string {
@@ -79,7 +80,13 @@ func (f *fakeServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		f.bound = hashOf(install)
 		out = status()
 	case "checkin":
-		if f.bound != hashOf(install) {
+		if f.gone == "unknown" {
+			code, out = 404, map[string]any{"error": "unknown", "message": "No such licence."}
+		} else if f.gone == "proxy" {
+			w.WriteHeader(404)
+			w.Write([]byte("<html>Not Found</html>"))
+			return
+		} else if f.bound != hashOf(install) {
 			out = map[string]any{"state": "elsewhere"}
 		} else {
 			out = status()
@@ -193,6 +200,28 @@ func TestLicence(t *testing.T) {
 	}
 	if sv.SeatsFull() != nil {
 		t.Fatal("a licence no longer here still capped people")
+	}
+
+	// A 404 from something in front of the licence server changes nothing;
+	// only the licence server saying it has no such licence revokes it.
+	f.gone = "proxy"
+	if _, err := sv2.CheckIn(); err == nil {
+		t.Fatal("a check-in answered 404 succeeded")
+	}
+	if _, ok := sv2.LicenceInForce(); !ok {
+		t.Fatal("a stray 404 revoked the licence")
+	}
+	f.gone = "unknown"
+	sv2.CheckIn()
+	if _, ok := sv2.LicenceInForce(); ok {
+		t.Fatal("a licence the licence server no longer has stayed in force")
+	}
+	f.gone = ""
+	if _, err := sv2.CheckIn(); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := sv2.LicenceInForce(); !ok {
+		t.Fatal("the licence did not come back once the licence server knew it again")
 	}
 
 	// Unreachable licence server: nothing changes.

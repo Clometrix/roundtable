@@ -96,7 +96,7 @@ func (s *Store) RemoveHook(id int64) error {
 	if _, err := s.DB.Exec(`UPDATE hooks SET removed = ? WHERE id = ?`, Now(), id); err != nil {
 		return err
 	}
-	_, err := s.DB.Exec(`UPDATE deliveries SET state = 'failed' WHERE hook_id = ? AND state = 'queued'`, id)
+	_, err := s.DB.Exec(`UPDATE deliveries SET state = 'failed', payload = x'' WHERE hook_id = ? AND state = 'queued'`, id)
 	return err
 }
 
@@ -176,13 +176,15 @@ func (s *Store) DueDeliveries(limit int) ([]Delivery, error) {
 	return claimed, nil
 }
 
-// FinishDelivery marks a call sent, or failed for good.
+// FinishDelivery marks a call sent, or failed for good. Its payload is
+// wiped at once: an event can carry a message's text, sealed only with the
+// server key while it waits, and nothing needs it once it is done.
 func (s *Store) FinishDelivery(id string, ok bool) {
 	state := "failed"
 	if ok {
 		state = "sent"
 	}
-	s.DB.Exec(`UPDATE deliveries SET state = ?, attempts = attempts + 1 WHERE id = ?`, state, id)
+	s.DB.Exec(`UPDATE deliveries SET state = ?, attempts = attempts + 1, payload = x'' WHERE id = ?`, state, id)
 }
 
 // RetryDelivery puts a call back in the queue for later.

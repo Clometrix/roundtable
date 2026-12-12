@@ -48,6 +48,7 @@ type Server struct {
 	log    *slog.Logger
 	base   string // public address, such as https://chat.example.com
 	proxy  bool
+	cf     bool // trust Cloudflare's CF-Connecting-IP (setting trust_cloudflare)
 	oauth  *oauthState
 	mcp    http.Handler
 	mux    *http.ServeMux
@@ -62,7 +63,8 @@ func New(sv *chat.Service, log *slog.Logger, proxy bool) (*Server, error) {
 	if !strings.HasPrefix(base, "https://") {
 		return nil, errors.New("public_url must start with https:// (set it with `roundtable config set public_url https://your.domain`)")
 	}
-	s := &Server{sv: sv, st: sv.S, log: log, base: base, proxy: proxy, oauth: newOAuthState(), fetchc: safeClient(), hookc: hookClient(), hub: newHub()}
+	s := &Server{sv: sv, st: sv.S, log: log, base: base, proxy: proxy, cf: sv.S.Setting("trust_cloudflare", "off") == "on",
+		oauth: newOAuthState(), fetchc: safeClient(), hookc: hookClient(), hub: newHub()}
 	sv.SetLimits(sv.S.SettingInt("reads_per_min", 60), sv.S.SettingInt("posts_per_min", 20))
 
 	mcpSrv := mcpserver.New(sv, log)
@@ -167,17 +169,21 @@ func (s *Server) verify(ctx context.Context, token string, r *http.Request) (*au
 	if cred.Scope == "rw" {
 		scopes = append(scopes, "chat:write")
 	}
-	ti := &auth.TokenInfo{Scopes: scopes, UserID: m.Name, Extra: map[string]any{"member": m, "key": key}}
+	ti := &auth.TokenInfo{Scopes: scopes, UserID: m.Name, Extra: map[string]any{"member": m, "key": key, "cred": cred.ID}}
 	if cred.Expires != 0 {
 		ti.Expiration = time.UnixMilli(cred.Expires)
 	}
 	return ti, nil
 }
 
-// clientIP is the caller's address, for limits on sign-in attempts.
+// clientIP is the caller's address, for limits on sign-in attempts. Behind
+// a proxy it is the last X-Forwarded-For entry, the one the proxy itself
+// added. CF-Connecting-IP is believed only when the owner says the server
+// sits behind Cloudflare: otherwise anyone could send one, a new address
+// each try, and never be stopped.
 func (s *Server) clientIP(r *http.Request) string {
 	if s.proxy {
-		if ip := r.Header.Get("CF-Connecting-IP"); ip != "" {
+		if ip := r.Header.Get("CF-Connecting-IP"); s.cf && ip != "" {
 			return ip
 		}
 		if xff := r.Header.Get("X-Forwarded-For"); xff != "" {

@@ -173,7 +173,9 @@ func (sv *Service) CheckIn() (licence.Status, error) {
 	st, err := licence.Call("checkin", map[string]any{"id": k.ID, "install": sv.InstallSecret(), "people": sv.S.CountPeople(), "version": Version}, Version)
 	if err != nil {
 		var r *licence.Refusal
-		if errors.As(err, &r) && r.Code == 404 {
+		// Only the licence server's own answer that it has no such licence
+		// counts, never a 404 from something in front of it.
+		if errors.As(err, &r) && r.Code == 404 && r.Kind == "unknown" {
 			sv.S.SetSetting(setState, "revoked")
 			sv.S.SetSetting(setChecked, strconv.FormatInt(store.Now(), 10))
 		}

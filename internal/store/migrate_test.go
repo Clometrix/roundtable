@@ -119,3 +119,28 @@ func TestUpgradeFrom020(t *testing.T) {
 		t.Fatalf("after resealing: %v %v", ms, err)
 	}
 }
+
+// TestWrapStaysInItsSpace: a credential's wrap opens only the space it was
+// made for, whatever space it is asked for.
+func TestWrapStaysInItsSpace(t *testing.T) {
+	dir := t.TempDir()
+	line, _ := NewKeyLine(1)
+	os.WriteFile(filepath.Join(dir, "key"), []byte(line), 0o440)
+	s, err := Open(filepath.Join(dir, "rt.db"), filepath.Join(dir, "key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	a, _ := s.AddMember("a", "owner", "", 0)
+	b, _ := s.AddMember("b", "human", "", 0)
+	spA, keyA, _ := s.CreateSpace(a.ID)
+	spB, _, _ := s.CreateSpace(b.ID)
+	tok, cred, _ := s.AddCredential(a.ID, "token", "rw", "", "", 0)
+	s.WrapForCredential(cred, tok, spA.ID, keyA)
+	if _, err := s.SpaceKeyFor(cred, tok, spA.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SpaceKeyFor(cred, tok, spB.ID); err == nil {
+		t.Fatal("a credential opened a space it was not made for")
+	}
+}

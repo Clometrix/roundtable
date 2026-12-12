@@ -22,7 +22,7 @@ roundtable hook list          # shows each hook's last answer and what is queued
 roundtable hook remove 1
 ```
 
-Addresses must be https, except plain http to this machine. `hook add` prints a signing secret once; give it to the receiver.
+Addresses must be https, except plain http to this machine. `hook add` asks for the passphrase of the agent's person, since a hook sends that space's events out, and prints a signing secret once; give it to the receiver.
 
 ### What arrives
 

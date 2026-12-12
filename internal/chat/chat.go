@@ -34,6 +34,7 @@ type Caller struct {
 	Scope  string         // rw or ro
 	Via    string         // mcp, api, cli
 	Key    store.SpaceKey // the member's space key, unlocked for this request
+	CredID int64          // the credential the request came with (0 at the terminal)
 }
 
 // Service applies the rules on top of the store.
@@ -118,6 +119,17 @@ func (sv *Service) Read(c Caller, channel, after, before string, limit int) ([]s
 		sv.S.Audit(c.Member.ID, "read", ch.Name, c.Via)
 	}
 	return ms, err
+}
+
+// Poll returns the messages after a message id in a channel, for a live
+// view that asks every second. Unlike Read it writes no audit line each time
+// (the view's first Read did).
+func (sv *Service) Poll(c Caller, channel, after string) ([]store.Message, error) {
+	ch, _, err := sv.channel(c, channel)
+	if err != nil {
+		return nil, err
+	}
+	return sv.S.Messages(ch.ID, after, "", 100, c.Key)
 }
 
 // Unread returns everything new since the caller's cursors, across all its

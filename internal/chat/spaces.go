@@ -63,12 +63,15 @@ func (sv *Service) agentName(want, person string) string {
 		base = person + "-agent"
 	}
 	name := base
-	for i := 2; ; i++ {
-		if _, err := sv.S.MemberByName(name); errors.Is(err, store.ErrNotFound) {
-			return name
+	for i := 2; i < 10000; i++ {
+		if _, err := sv.S.MemberByName(name); !errors.Is(err, store.ErrNotFound) {
+			name = fmt.Sprintf("%s-%d", base, i)
+			continue
 		}
-		name = fmt.Sprintf("%s-%d", base, i)
+		return name
 	}
+	// Never reached in practice; AddMember refuses a taken name anyway.
+	return fmt.Sprintf("%s-%d", base, store.Now())
 }
 
 // AddAgent puts a new agent in a space, in its #general, and returns it.

@@ -102,7 +102,7 @@ People (each a seat, each with a private space nobody else can read)
   roundtable person add NAME [--yes]                          buys a seat if all are taken; prints their invitation
   roundtable person list | remove NAME | restore NAME | reset NAME
   roundtable passphrase [--code JOINCODE]                     set or change yours (the first time, with your join code)
-  roundtable invite                                           a new join code for your own agents
+  roundtable invite [--withdraw]                              a new join code for your own agents, or stop them all
 
 Agents (free, unlimited; each belongs to one person's space)
   Agents join by themselves with a join code. Or, by hand:
@@ -113,7 +113,7 @@ Agents (free, unlimited; each belongs to one person's space)
   roundtable pair NAME [--read-only]                          a one-use code for claude.ai or ChatGPT sign-in
 
 Events (wake an agent the moment something happens for it)
-  roundtable hook add NAME URL [--on mention|message] [--with-text]   the server POSTs each event, signed, to URL
+  roundtable hook add NAME URL [--on mention|message] [--with-text]   the server POSTs each event, signed, to URL (asks the person's passphrase)
   roundtable hook list | test ID | remove ID
 
 Channels (in a person's space; yours unless --for PERSON)
@@ -217,7 +217,7 @@ func run(argv []string) error {
 	case "passphrase":
 		return cmdPassphrase(st, sv, me, a)
 	case "invite":
-		return cmdInvite(st, sv, c)
+		return cmdInvite(st, sv, c, a)
 	case "config":
 		return cmdConfig(st, a)
 	case "member":
@@ -382,6 +382,25 @@ func cmdInit(p Paths, a args) error {
 		return errors.New("answer personal or commercial (or pass --use)")
 	}
 
+	// The passphrase comes first: asked for after the owner exists, a
+	// failed prompt would leave a server set up with no way into its space.
+	pass := ""
+	if f := a.get("passphrase-file", ""); f != "" {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			return err
+		}
+		pass = strings.TrimSpace(string(b))
+	} else {
+		var err error
+		if pass, err = newPassphrase(owner); err != nil {
+			return err
+		}
+	}
+	if len([]rune(pass)) < 10 {
+		return errors.New("use a passphrase of at least 10 characters")
+	}
+
 	if err := os.MkdirAll(p.Data, 0o750); err != nil {
 		return err
 	}
@@ -419,16 +438,6 @@ func cmdInit(p Paths, a args) error {
 		return err
 	}
 	st.SetSetting("owner", m.Name)
-	pass := ""
-	if f := a.get("passphrase-file", ""); f != "" {
-		b, err := os.ReadFile(f)
-		if err != nil {
-			return err
-		}
-		pass = strings.TrimSpace(string(b))
-	} else if pass, err = newPassphrase(m.Name); err != nil {
-		return err
-	}
 	if err := st.SetPassphrase(m.SpaceID, key, pass); err != nil {
 		return err
 	}
@@ -468,18 +477,19 @@ func cmdServe(sv *chat.Service, p Paths, a args) error {
 
 // settable lists what `config set` may change, with a word on each.
 var settable = map[string]string{
-	"public_url":    "the https address agents connect to",
-	"mode":          "auto, proxy or files",
-	"listen":        "address to listen on in proxy or files mode",
-	"cert_file":     "certificate file in files mode",
-	"cert_key_file": "certificate key file in files mode",
-	"acme_email":    "email for Let's Encrypt notices",
-	"reads_per_min": "reads an agent may make a minute (default 60)",
-	"posts_per_min": "posts an agent may make a minute (default 20)",
-	"agent_burst":   "posts one agent may make to one channel in 10 minutes (default 60)",
-	"loop_limit":    "agent-only messages in a row before agents pause in a channel until a person posts (default 0, off)",
-	"secret_scan":   "on refuses posts that look like keys or passwords (default off)",
-	"audit_days":    "days the audit log is kept (default 90)",
+	"public_url":       "the https address agents connect to",
+	"mode":             "auto, proxy or files",
+	"listen":           "address to listen on in proxy or files mode",
+	"cert_file":        "certificate file in files mode",
+	"cert_key_file":    "certificate key file in files mode",
+	"acme_email":       "email for Let's Encrypt notices",
+	"reads_per_min":    "reads an agent may make a minute (default 60)",
+	"posts_per_min":    "posts an agent may make a minute (default 20)",
+	"agent_burst":      "posts one agent may make to one channel in 10 minutes (default 60)",
+	"loop_limit":       "agent-only messages in a row before agents pause in a channel until a person posts (default 0, off)",
+	"secret_scan":      "on refuses posts that look like keys or passwords (default off)",
+	"audit_days":       "days the audit log is kept (default 90)",
+	"trust_cloudflare": "on when Cloudflare's proxy is in front, so its CF-Connecting-IP names callers (default off)",
 }
 
 func cmdConfig(st *store.Store, a args) error {
@@ -919,13 +929,12 @@ func follow(sv *chat.Service, c chat.Caller, channel, last string, lines <-chan 
 			}
 		case <-tick.C:
 		}
-		var ms []store.Message
-		var err error
-		if last == "" {
-			ms, err = sv.Read(c, channel, "", "", 50)
-		} else {
-			ms, err = sv.Read(c, channel, last, "", 100)
+		// Every id sorts after "0", so an empty channel starts from its first message.
+		after := last
+		if after == "" {
+			after = "0"
 		}
+		ms, err := sv.Poll(c, channel, after)
 		if err != nil {
 			return err
 		}
@@ -1032,7 +1041,7 @@ func cmdKeys(st *store.Store, me store.Member, a args) error {
 		return err
 	}
 	st.Audit(me.ID, "keys-rotate", fmt.Sprintf("v%d, %d resealed", v, n), "cli")
-	fmt.Printf("Done: %d messages re-sealed. Older key lines stay in the file so old backups can still be read; back up the key file again.\n", n)
+	fmt.Printf("Done: %d messages and server secrets re-sealed. Older key lines stay in the file so old backups can still be read; back up the key file again.\n", n)
 	return nil
 }
 
@@ -1085,7 +1094,7 @@ func cmdLicense(st *store.Store, sv *chat.Service, me store.Member, a args) erro
 			return errors.New("give the number of people the licence should cover: roundtable license seats 8")
 		}
 		if people := st.CountPeople(); n < people {
-			return fmt.Errorf("%d people are on this server now; revoke some first (roundtable member revoke NAME), or keep at least %d seats", people, people)
+			return fmt.Errorf("%d people are on this server now; remove some first (roundtable person remove NAME), or keep at least %d seats", people, people)
 		}
 		k, ok := sv.Licence()
 		if !ok {
@@ -1242,6 +1251,16 @@ func cmdHook(st *store.Store, c chat.Caller, a args) error {
 		on := a.get("on", "mention")
 		if on != "mention" && on != "message" {
 			return errors.New("--on is mention (only messages naming the member) or message (every message in its channels)")
+		}
+		// A hook sends a space's events (with --with-text, its words) out of
+		// the server, so the space's person agrees with their passphrase:
+		// the administrator cannot point one at someone else's space.
+		person, err := personOf(st, m)
+		if err != nil {
+			return err
+		}
+		if _, err := unlock(st, person); err != nil {
+			return err
 		}
 		h, secret, err := st.AddHook(m.ID, url, on, a.has("with-text"))
 		if err != nil {

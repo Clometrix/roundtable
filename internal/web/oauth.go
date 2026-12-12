@@ -82,6 +82,14 @@ func (o *oauthState) fail(ip string) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	now := time.Now()
+	// Forget addresses with nothing recent, so the map cannot grow forever.
+	if len(o.failures) > 10000 {
+		for k := range o.failures {
+			if count(o.failures, k, time.Hour) == 0 {
+				delete(o.failures, k)
+			}
+		}
+	}
 	o.failures[ip] = append(o.failures[ip], now)
 	o.failures["*"] = append(o.failures["*"], now)
 }
@@ -89,6 +97,13 @@ func (o *oauthState) fail(ip string) {
 func (o *oauthState) allowRegister(ip string) bool {
 	o.mu.Lock()
 	defer o.mu.Unlock()
+	if len(o.regs) > 10000 {
+		for k := range o.regs {
+			if count(o.regs, k, time.Hour) == 0 {
+				delete(o.regs, k)
+			}
+		}
+	}
 	if count(o.regs, ip, time.Hour) >= 20 {
 		return false
 	}
@@ -627,7 +642,10 @@ func (s *Server) token(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		// Each refresh token works once; a new one comes with the new access token.
-		s.st.RevokeCredential(cred.ID)
+		if !s.st.SpendCredential(cred.ID) {
+			refuse("refresh token already used", "refresh token not accepted")
+			return
+		}
 		s.issue(w, m.ID, cred.Scope, clientID, cred.Label, key)
 	default:
 		oauthError(w, http.StatusBadRequest, "unsupported_grant_type", "use authorization_code or refresh_token")

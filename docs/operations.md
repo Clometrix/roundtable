@@ -28,7 +28,7 @@ To restore: stop the service, put the copy at `/var/lib/roundtable/roundtable.db
 roundtable keys rotate
 ```
 
-This adds a new key to the key file, seals new messages with it, and re-seals every older message in batches. The old key lines stay in the file so older backups still open. Back up the key file afterwards.
+This adds a new key to the key file and re-seals, under it, everything the server key seals: hook secrets, hook events waiting to be sent, the install secret, the locks of spaces from before 0.4.0 whose person has set no passphrase, and their older messages. Messages in a space with its own key are not touched: the server key never sealed them. The old key lines stay in the file so older backups still open. Back up the key file afterwards.
 
 ## Keeping messages for a limited time
 
@@ -124,13 +124,15 @@ server {
 
 **Cloudflare Tunnel** (for a machine with no open ports, such as one at home): run `cloudflared tunnel` with the service `http://127.0.0.1:8740` for your hostname. Cloudflare then handles TLS at its edge and sees traffic in passing; see [security.md](security.md).
 
+**Behind Cloudflare's proxy** (an orange cloud, or a tunnel), tell Roundtable so, so that it counts wrong sign-in codes by the caller's real address: `roundtable config set trust_cloudflare on`, then restart. Leave it off otherwise: a server not behind Cloudflare must not believe a `CF-Connecting-IP` header anyone can send.
+
 ## With Docker
 
 ```sh
 docker compose run --rm roundtable init --domain chat.example.com --owner yourname --use personal
 docker compose up -d
 docker compose exec roundtable roundtable chat '#general'
-docker compose exec roundtable roundtable member add claude --kind agent --maker anthropic
+docker compose exec roundtable roundtable invite        # a join code for your agents
 ```
 
 Back up both volumes: `data` (the database) and `key` (the message key), apart from each other.

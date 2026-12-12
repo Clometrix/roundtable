@@ -194,7 +194,11 @@ func (s *Store) WrapForCredential(c Credential, secret string, spaceID int64, ke
 // sets a passphrase; the first time a credential opens it that way, the key
 // is also wrapped for the credential.
 func (s *Store) SpaceKeyFor(c Credential, secret string, spaceID int64) (SpaceKey, error) {
-	if _, key, err := s.unwrap("cred", strconv.FormatInt(c.ID, 10), secret); err == nil {
+	if sp, key, err := s.unwrap("cred", strconv.FormatInt(c.ID, 10), secret); err == nil {
+		// A credential only ever opens its own member's space.
+		if sp != spaceID {
+			return nil, ErrLocked
+		}
 		return key, nil
 	}
 	key, err := s.legacyKey(spaceID)

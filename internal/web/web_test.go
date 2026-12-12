@@ -353,6 +353,88 @@ func TestKeyRotation(t *testing.T) {
 	if err != nil || len(ms) != 7 || ms[0].Body != "before rotation" {
 		t.Fatalf("after rotation: %v %v", ms, err)
 	}
+
+	// What the server key itself seals moves to the new key: hook secrets,
+	// queued events, the install secret.
+	_, secret, _ := r.st.AddHook(r.claude.ID, "https://example.com/h", "mention", false)
+	r.st.SetSecretSetting("install_secret", "abc123")
+	v, _ := r.st.Keys.AppendKey()
+	if n, err := r.st.ResealAll(3, nil); err != nil || n != 2 {
+		t.Fatalf("resealed %d server secrets, %v; want 2", n, err)
+	}
+	var sealed []byte
+	r.st.DB.QueryRow(`SELECT secret FROM hooks LIMIT 1`).Scan(&sealed)
+	hs, _ := r.st.Hooks()
+	if sealed[0] != v {
+		t.Fatalf("hook secret still on key v%d", sealed[0])
+	}
+	if got, err := r.st.HookSecret(hs[0]); err != nil || got != secret {
+		t.Fatal("hook secret lost in the reseal")
+	}
+	if r.st.SecretSetting("install_secret") != "abc123" {
+		t.Fatal("install secret lost in the reseal")
+	}
+}
+
+// TestStreamEndsWithToken: an open event stream closes once its token is
+// revoked, rather than carrying on with the key it opened with.
+func TestStreamEndsWithToken(t *testing.T) {
+	r := newRig(t)
+	tok, cred, err := r.sv.IssueToken(r.claude, "rw", "stream", r.key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, _ := http.NewRequest("GET", r.ts.URL+"/api/v1/events", nil)
+	req.Header.Set("Authorization", "Bearer "+tok)
+	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+	defer cancel()
+	resp, err := http.DefaultClient.Do(req.WithContext(ctx))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	go func() {
+		time.Sleep(300 * time.Millisecond)
+		r.st.RevokeCredential(cred.ID)
+		r.sv.Post(r.me(), "general", "@claude secret plans", "")
+	}()
+	b, _ := io.ReadAll(resp.Body) // ends when the server closes the stream
+	if strings.Contains(string(b), "secret plans") {
+		t.Fatal("a revoked token's stream still carried a message")
+	}
+	if !strings.Contains(string(b), "event: closed") {
+		t.Fatalf("stream did not say why it closed:\n%s", b)
+	}
+}
+
+// TestRefreshRace: two refreshes with the same token at once; only one wins.
+func TestRefreshRace(t *testing.T) {
+	r := newRig(t)
+	refresh, rc, err := r.st.AddCredential(r.claude.ID, "refresh", "rw", "app", "client_x", time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.st.WrapForCredential(rc, refresh, r.owner.SpaceID, r.key)
+	form := url.Values{"grant_type": {"refresh_token"}, "refresh_token": {refresh}, "client_id": {"client_x"}}
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	ok := 0
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			resp, err := http.PostForm(r.ts.URL+"/oauth/token", form)
+			if err == nil && resp.StatusCode == 200 {
+				mu.Lock()
+				ok++
+				mu.Unlock()
+			}
+		}()
+	}
+	wg.Wait()
+	if ok != 1 {
+		t.Fatalf("%d refreshes succeeded with one token; want 1", ok)
+	}
 }
 
 // TestOAuth runs the sign-in claude.ai and ChatGPT use: register, authorize
@@ -605,6 +687,13 @@ func TestHooks(t *testing.T) {
 	}
 	h, _ := r.st.HookByID(mentionHook.ID)
 	_ = h
+	// A finished call keeps no payload: with --with-text it held the words,
+	// sealed only with the server key.
+	var left int
+	r.st.DB.QueryRow(`SELECT COUNT(*) FROM deliveries WHERE state <> 'queued' AND length(payload) > 0`).Scan(&left)
+	if left != 0 {
+		t.Fatalf("%d finished calls kept their payload", left)
+	}
 }
 
 func srvBackground(r *rig, ctx context.Context) {
