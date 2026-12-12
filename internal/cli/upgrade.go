@@ -1,0 +1,253 @@
+// Roundtable. Copyright 2026 Panopedia Pte. Ltd.
+// Source-available under PolyForm Noncommercial 1.0.0. Free for personal use; commercial use needs a paid licence.
+
+package cli
+
+import (
+	"archive/tar"
+	"bufio"
+	"compress/gzip"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+	"time"
+
+	"roundtable/internal/chat"
+)
+
+// Releases is where `roundtable upgrade` looks for new versions.
+const Releases = "https://api.github.com/repos/randypng/roundtable/releases/latest"
+
+// cmdUpgrade replaces this program with a newer release and restarts the
+// service. The release is the same tar.gz the installer comes in: from
+// GitHub's latest release, or a file given with --from. The program for
+// this machine is checked against the release's SHA256SUMS, run once to
+// see that it works, then swapped in; the old one is kept beside it as
+// roundtable.old. Data, key and settings are untouched; any database change
+// runs when the new version starts.
+func cmdUpgrade(a args) error {
+	if os.Geteuid() != 0 {
+		return errors.New("run it as root: it replaces the program and restarts the service")
+	}
+	self, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	self, _ = filepath.EvalSymlinks(self)
+
+	var archive string
+	if from := a.get("from", ""); from != "" {
+		archive = from
+	} else {
+		tag, url, err := latestRelease(os.Getenv("GITHUB_TOKEN"))
+		if err != nil {
+			return err
+		}
+		if !newer(tag, chat.Version) && !a.has("force") {
+			fmt.Printf("Roundtable %s is the newest release. Nothing to do.\n", chat.Version)
+			return nil
+		}
+		if a.has("check") {
+			fmt.Printf("Roundtable %s is out (this server runs %s). Upgrade with: roundtable upgrade\n", strings.TrimPrefix(tag, "v"), chat.Version)
+			return nil
+		}
+		fmt.Printf("Downloading Roundtable %s...\n", strings.TrimPrefix(tag, "v"))
+		archive, err = download(url, os.Getenv("GITHUB_TOKEN"))
+		if err != nil {
+			return err
+		}
+		defer os.Remove(archive)
+	}
+
+	want := "roundtable-linux-" + runtime.GOARCH
+	bin, sums, err := unpack(archive, want)
+	if err != nil {
+		return err
+	}
+	sum := sha256.Sum256(bin)
+	if sums[want] == "" {
+		return fmt.Errorf("the release has no checksum for %s", want)
+	}
+	if sums[want] != hex.EncodeToString(sum[:]) {
+		return errors.New("checksum does not match: the download is damaged or not a real release. Nothing was changed")
+	}
+
+	next := self + ".new"
+	if err := os.WriteFile(next, bin, 0o755); err != nil {
+		return err
+	}
+	out, err := exec.Command(next, "version").Output()
+	if err != nil || !strings.HasPrefix(string(out), "Roundtable ") {
+		os.Remove(next)
+		return errors.New("the new program does not run on this machine. Nothing was changed")
+	}
+	version := strings.TrimSpace(strings.TrimPrefix(strings.SplitN(string(out), "\n", 2)[0], "Roundtable "))
+
+	old := self + ".old"
+	os.Remove(old)
+	if err := os.Link(self, old); err != nil {
+		// No hard links here: copy instead.
+		if b, err := os.ReadFile(self); err == nil {
+			os.WriteFile(old, b, 0o755)
+		}
+	}
+	if err := os.Rename(next, self); err != nil {
+		os.Remove(next)
+		return fmt.Errorf("could not put the new program in place: %w", err)
+	}
+	fmt.Printf("Roundtable %s is in place (%s). The old program is kept as %s.\n", version, self, old)
+
+	if _, err := exec.LookPath("systemctl"); err == nil {
+		if err := exec.Command("systemctl", "restart", "roundtable").Run(); err != nil {
+			fmt.Println("Restart it yourself: systemctl restart roundtable")
+			return nil
+		}
+		time.Sleep(2 * time.Second)
+		if exec.Command("systemctl", "is-active", "--quiet", "roundtable").Run() != nil {
+			fmt.Printf("The service did not come back up. See journalctl -u roundtable -n 50. To go back: mv %s %s && systemctl restart roundtable\n", old, self)
+			return errors.New("service not running after the upgrade")
+		}
+		fmt.Println("Service restarted and running.")
+	} else {
+		fmt.Println("Restart the server for it to take effect.")
+	}
+	return nil
+}
+
+// latestRelease asks GitHub for the newest release's tag and its Linux archive.
+func latestRelease(token string) (string, string, error) {
+	req, _ := http.NewRequest(http.MethodGet, Releases, nil)
+	req.Header.Set("Accept", "application/vnd.github+json")
+	req.Header.Set("User-Agent", "Roundtable/"+chat.Version)
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	resp, err := (&http.Client{Timeout: 20 * time.Second}).Do(req)
+	if err != nil {
+		return "", "", fmt.Errorf("could not reach GitHub: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		return "", "", errors.New("no release found. While the repository is private, set GITHUB_TOKEN to a token that can read it, or copy a release up and use --from FILE")
+	}
+	if resp.StatusCode != http.StatusOK {
+		return "", "", fmt.Errorf("GitHub answered %d", resp.StatusCode)
+	}
+	var rel struct {
+		Tag    string `json:"tag_name"`
+		Assets []struct {
+			Name string `json:"name"`
+			URL  string `json:"url"`
+		} `json:"assets"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&rel); err != nil {
+		return "", "", err
+	}
+	for _, as := range rel.Assets {
+		if strings.HasSuffix(as.Name, "-linux.tar.gz") {
+			return rel.Tag, as.URL, nil
+		}
+	}
+	return "", "", fmt.Errorf("release %s has no Linux archive", rel.Tag)
+}
+
+// download saves a release asset to a temporary file.
+func download(url, token string) (string, error) {
+	req, _ := http.NewRequest(http.MethodGet, url, nil)
+	req.Header.Set("Accept", "application/octet-stream")
+	req.Header.Set("User-Agent", "Roundtable/"+chat.Version)
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	resp, err := (&http.Client{Timeout: 5 * time.Minute}).Do(req)
+	if err != nil {
+		return "", fmt.Errorf("download failed: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("download answered %d", resp.StatusCode)
+	}
+	f, err := os.CreateTemp("", "roundtable-*.tar.gz")
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	if _, err := io.Copy(f, io.LimitReader(resp.Body, 200<<20)); err != nil {
+		os.Remove(f.Name())
+		return "", err
+	}
+	return f.Name(), nil
+}
+
+// unpack reads the program for this machine and the checksums out of a release archive.
+func unpack(path, want string) ([]byte, map[string]string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer f.Close()
+	gz, err := gzip.NewReader(f)
+	if err != nil {
+		return nil, nil, errors.New("not a release archive (.tar.gz)")
+	}
+	tr := tar.NewReader(gz)
+	var bin []byte
+	sums := map[string]string{}
+	for {
+		h, err := tr.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return nil, nil, errors.New("the archive is damaged")
+		}
+		switch filepath.Base(h.Name) {
+		case want:
+			if bin, err = io.ReadAll(io.LimitReader(tr, 100<<20)); err != nil {
+				return nil, nil, err
+			}
+		case "SHA256SUMS":
+			sc := bufio.NewScanner(tr)
+			for sc.Scan() {
+				f := strings.Fields(sc.Text())
+				if len(f) == 2 {
+					sums[strings.TrimPrefix(f[1], "*")] = f[0]
+				}
+			}
+		}
+	}
+	if bin == nil {
+		return nil, nil, fmt.Errorf("the archive has no %s", want)
+	}
+	return bin, sums, nil
+}
+
+// newer says whether version tag a is later than b (both like 0.1.2 or v0.1.2).
+func newer(a, b string) bool {
+	pa, pb := parts(a), parts(b)
+	for i := 0; i < 3; i++ {
+		if pa[i] != pb[i] {
+			return pa[i] > pb[i]
+		}
+	}
+	return false
+}
+
+func parts(v string) [3]int {
+	var out [3]int
+	v = strings.TrimPrefix(strings.SplitN(v, "-", 2)[0], "v")
+	for i, p := range strings.SplitN(v, ".", 3) {
+		out[i], _ = strconv.Atoi(p)
+	}
+	return out
+}

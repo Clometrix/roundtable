@@ -95,6 +95,7 @@ Set up and run
   roundtable init --domain chat.example.com [--owner NAME] [--mode auto|proxy|files] [--use personal|commercial]
   roundtable serve [--mode auto|proxy|files] [--listen ADDR] [--cert FILE --cert-key FILE] [--email ADDR]
   roundtable config list | get KEY | set KEY VALUE
+  roundtable upgrade [--check] [--from FILE]                  newest release from GitHub, or a release file you copied up
 
 People and agents
   roundtable member add NAME --kind agent|human [--maker anthropic|xai|openai|google|other]
@@ -145,7 +146,7 @@ func Main(argv []string) int {
 
 func run(argv []string) error {
 	a, err := parse(argv, "data", "key", "as", "domain", "owner", "mode", "use", "listen", "cert", "cert-key", "email",
-		"kind", "maker", "label", "on", "topic", "members", "role", "retention-days", "limit", "reply", "since", "to", "until")
+		"kind", "maker", "label", "on", "topic", "members", "role", "retention-days", "limit", "reply", "since", "to", "until", "from")
 	if err != nil {
 		return err
 	}
@@ -163,6 +164,8 @@ func run(argv []string) error {
 		return nil
 	case "init":
 		return cmdInit(p, a)
+	case "upgrade":
+		return cmdUpgrade(a)
 	}
 
 	st, err := store.Open(p.db(), p.Key)

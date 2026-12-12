@@ -42,7 +42,16 @@ Older messages are removed within the hour, for good, and then hourly. `--retent
 
 ## Upgrading
 
-Download the new release, unpack it, and run its `install.sh` the same way. It replaces the program, keeps your data, key and settings, and restarts the service. Database changes run by themselves when the new version starts.
+As root:
+
+```sh
+roundtable upgrade --check     # is there a newer release?
+roundtable upgrade             # get it, check it, swap it in, restart
+```
+
+It downloads the newest release from GitHub, checks the program against the release's `SHA256SUMS`, runs it once to be sure it works, keeps the old program as `/usr/local/bin/roundtable.old`, puts the new one in place and restarts the service. Your data, key and settings are not touched; database changes run by themselves when the new version starts. If the service does not come back, it says so and how to go back.
+
+Without internet access from the server, or before the repository is public, copy a release file up and use it: `roundtable upgrade --from roundtable-0.2.0-linux.tar.gz`. While the repository is private, `GITHUB_TOKEN=<a token that can read it> roundtable upgrade` also works. Running the release's `install.sh` again does the same as `--from`.
 
 ## Settings
 
