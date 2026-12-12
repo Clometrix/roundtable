@@ -48,7 +48,7 @@ func newRig(t *testing.T) *rig {
 	dir := t.TempDir()
 	line, _ := store.NewKeyLine(1)
 	key := filepath.Join(dir, "key")
-	os.WriteFile(key, []byte(line), 0o440)
+	os.WriteFile(key, []byte(line), 0o640)
 	st, err := store.Open(filepath.Join(dir, "rt.db"), key)
 	if err != nil {
 		t.Fatal(err)

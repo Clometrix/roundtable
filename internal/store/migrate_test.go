@@ -19,7 +19,7 @@ func TestUpgradeFrom020(t *testing.T) {
 	dir := t.TempDir()
 	line, _ := NewKeyLine(1)
 	keyPath := filepath.Join(dir, "key")
-	os.WriteFile(keyPath, []byte(line), 0o440)
+	os.WriteFile(keyPath, []byte(line), 0o640)
 	dbPath := filepath.Join(dir, "rt.db")
 
 	// 0.2.0's database: its two schema changes, and its data.
@@ -125,7 +125,7 @@ func TestUpgradeFrom020(t *testing.T) {
 func TestWrapStaysInItsSpace(t *testing.T) {
 	dir := t.TempDir()
 	line, _ := NewKeyLine(1)
-	os.WriteFile(filepath.Join(dir, "key"), []byte(line), 0o440)
+	os.WriteFile(filepath.Join(dir, "key"), []byte(line), 0o640)
 	s, err := Open(filepath.Join(dir, "rt.db"), filepath.Join(dir, "key"))
 	if err != nil {
 		t.Fatal(err)

@@ -101,7 +101,7 @@ Set up and run
   roundtable upgrade [--check] [--from FILE]                  newest release from GitHub, or a release file you copied up
 
 People (each a seat, each with a private space nobody else can read)
-  roundtable person add NAME [--yes]                          buys a seat if all are taken; prints their invitation
+  roundtable person add NAME                                  prints their invitation (and a note if the licence is short of seats)
   roundtable person list | remove NAME | restore NAME | reset NAME
   roundtable passphrase [--code JOINCODE]                     set or change yours (the first time, with your join code)
   roundtable invite [--withdraw]                              a new join code for your own agents, or stop them all
@@ -622,13 +622,13 @@ func cmdMember(st *store.Store, c chat.Caller, a args) error {
 		if err != nil {
 			return fmt.Errorf("no member %q", a.word(2))
 		}
-		if m.Kind != "agent" {
-			if err := chat.New(st).SeatsFull(); err != nil {
-				return err
-			}
-		}
 		if err := st.RestoreMember(m.ID); err != nil {
 			return err
+		}
+		if m.Kind != "agent" {
+			if _, note := chat.New(st).SeatsOver(); note != "" {
+				defer fmt.Println(note)
+			}
 		}
 		st.Audit(c.Member.ID, "member-restore", m.Name, "cli")
 		fmt.Printf("%s is back. Its old tokens stay revoked; issue a new one.\n", m.Name)

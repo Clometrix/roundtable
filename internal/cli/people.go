@@ -123,26 +123,15 @@ func cmdPerson(st *store.Store, sv *chat.Service, c chat.Caller, a args) error {
 		if _, err := st.MemberByName(name); err == nil {
 			return fmt.Errorf("a member named %q already exists", name)
 		}
-		// A full licence: buy the next seat first, if they say so.
-		if err := sv.SeatsFull(); err != nil {
-			k, _ := sv.LicenceInForce()
-			people := st.CountPeople()
-			fmt.Printf("All %d paid seats are in use. Adding %s needs one more: US$120 a year, charged now to the card on file for what is left of this licence's year.\n", k.Seats, name)
-			if !a.has("yes") && !confirm("Buy one more seat and add them? Type yes: ") {
-				return errors.New("nothing changed")
-			}
-			if _, err := sv.ChangeLicence(people+1, false, false); err != nil {
-				return err
-			}
-			st.Audit(c.Member.ID, "license-seats", fmt.Sprint(people+1), "cli")
-			fmt.Println("Seat bought; the new key is installed and emailed.")
-		}
 		m, _, code, err := sv.NewPerson(name, "human", c.Member.ID)
 		if err != nil {
 			return err
 		}
 		st.Audit(c.Member.ID, "person-add", m.Name, "cli")
 		fmt.Printf("Added %s, with a private space of their own and a #general channel in it.\n", m.Name)
+		if _, note := sv.SeatsOver(); note != "" {
+			fmt.Println(note)
+		}
 		fmt.Printf("Send them the invitation below, privately: until they set a passphrase, whoever holds it can bring an agent into their space.\nThey can hand it straight to their AI agents, which join by themselves. To read their chat in a terminal here, and to withdraw this code\nfor one only they see, they set a passphrase with it: roundtable passphrase --as %s --code CODE\n", m.Name)
 		printInvite(st, m.Name, code)
 		return nil
@@ -202,10 +191,10 @@ func cmdPerson(st *store.Store, sv *chat.Service, c chat.Caller, a args) error {
 		if err != nil || m.Kind == "agent" {
 			return fmt.Errorf("no person %q", a.word(2))
 		}
-		if err := sv.SeatsFull(); err != nil {
-			return err
-		}
 		st.RestoreMember(m.ID)
+		if _, note := sv.SeatsOver(); note != "" {
+			defer fmt.Println(note)
+		}
 		st.Audit(c.Member.ID, "person-restore", m.Name, "cli")
 		fmt.Printf("%s is back. Their agents stay cut off; restore one with roundtable member restore NAME (it then needs a new token), or have them join again with a new code (roundtable invite, as %s).\n", m.Name, m.Name)
 		return nil

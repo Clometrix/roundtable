@@ -18,8 +18,9 @@ import (
 // A commercial licence on this server: a signed key (internal/licence),
 // active on one server at a time, checked in with the licence server once a
 // day. Nothing here ever stops the chat. What a licence does on the server:
-// it is shown (to members, in chat_whoami and the terminal), and a person
-// beyond its seats cannot be added; agents are never counted.
+// it is shown (to members, in chat_whoami and the terminal), with a note
+// when the server has more people than seats. Nothing is refused for it;
+// agents are never counted.
 
 const (
 	setKey      = "licence_key"
@@ -73,16 +74,21 @@ func (sv *Service) LicenceInForce() (licence.Key, bool) {
 	return k, true
 }
 
-// SeatsFull refuses a new person when the licence in force has no seat left.
-func (sv *Service) SeatsFull() error {
+// SeatsOver says how many people a licence in force is short of seats for,
+// with the command that adds them. Nothing is ever refused for it: like
+// mIRC and WinRAR, every feature works whether or not anyone pays (Randy,
+// 12 December 2026, 18:49), so a server over its seats is told, never
+// blocked. Agents never count.
+func (sv *Service) SeatsOver() (int, string) {
 	k, ok := sv.LicenceInForce()
 	if !ok {
-		return nil
+		return 0, ""
 	}
-	if people := sv.S.CountPeople(); people >= k.Seats {
-		return fmt.Errorf("this server's licence covers %d people, and %d are in use. Add a seat first: roundtable license seats %d (US$120 a person a year, charged for what is left of the year). AI agents are free and never count", k.Seats, people, people+1)
+	people := sv.S.CountPeople()
+	if people <= k.Seats {
+		return 0, ""
 	}
-	return nil
+	return people - k.Seats, fmt.Sprintf("This server has %d people and its licence covers %d. Add seats: roundtable license seats %d (US$120 a person a year, charged for what is left of the year). AI agents are free and never count.", people, k.Seats, people)
 }
 
 // LicenceState is the licence line members see: the standing sentence, and
@@ -97,6 +103,9 @@ func (sv *Service) LicenceState() string {
 		return Licence + " This server's licence key is not valid."
 	}
 	line := fmt.Sprintf("%s This server: commercial licence for %s, %d of %d people, until %s.", Licence, k.Licensee, sv.S.CountPeople(), k.Seats, k.Expires)
+	if over := sv.S.CountPeople() - k.Seats; over > 0 {
+		line += fmt.Sprintf(" Over by %d: add seats with roundtable license seats %d.", over, sv.S.CountPeople())
+	}
 	switch {
 	case sv.S.Setting(setState, "") == "revoked":
 		return Licence + fmt.Sprintf(" This server's licence for %s was revoked.", k.Licensee)

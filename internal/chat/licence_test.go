@@ -102,7 +102,7 @@ func (f *fakeServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func newService(t *testing.T) *Service {
 	dir := t.TempDir()
 	line, _ := store.NewKeyLine(1)
-	os.WriteFile(filepath.Join(dir, "key"), []byte(line), 0o440)
+	os.WriteFile(filepath.Join(dir, "key"), []byte(line), 0o640)
 	st, err := store.Open(filepath.Join(dir, "rt.db"), filepath.Join(dir, "key"))
 	if err != nil {
 		t.Fatal(err)
@@ -161,25 +161,35 @@ func TestLicence(t *testing.T) {
 		t.Fatalf("the public line names the licensee: %q", sv.PublicLicenceState())
 	}
 
-	// The seat cap: a second person fits, a third does not; agents never count.
-	if err := sv.SeatsFull(); err != nil {
-		t.Fatal(err)
-	}
+	// No cap: people beyond the seats are added, and the server says so;
+	// agents never count.
 	sv.NewPerson("alice", "human", 0)
-	if err := sv.SeatsFull(); err == nil || !strings.Contains(err.Error(), "roundtable license seats 3") {
-		t.Fatalf("third person not refused: %v", err)
+	if n, _ := sv.SeatsOver(); n != 0 {
+		t.Fatalf("two people on two seats counted as over by %d", n)
+	}
+	if _, _, _, err := sv.NewPerson("bob", "human", 0); err != nil {
+		t.Fatalf("a person beyond the seats was refused: %v", err)
+	}
+	if n, note := sv.SeatsOver(); n != 1 || !strings.Contains(note, "roundtable license seats 3") {
+		t.Fatalf("over the seats: %d %q", n, note)
+	}
+	if !strings.Contains(sv.LicenceState(), "3 of 2 people") || !strings.Contains(sv.LicenceState(), "Over by 1") {
+		t.Fatalf("the licence line does not say it is over: %q", sv.LicenceState())
 	}
 	sv.S.AddMember("bot", "agent", "anthropic", 1)
-	if sv.S.CountPeople() != 2 {
+	if sv.S.CountPeople() != 3 {
 		t.Fatal("an agent was counted as a person")
 	}
 
-	// Seats added: the new key comes back and the cap lifts.
+	// Seats added: the new key comes back and the note goes.
 	if _, err := sv.ChangeLicence(3, false, false); err != nil {
 		t.Fatal(err)
 	}
-	if k, _ := sv.Licence(); k.Seats != 3 || sv.SeatsFull() != nil {
-		t.Fatalf("after seats 3: %+v %v", k, sv.SeatsFull())
+	if k, _ := sv.Licence(); k.Seats != 3 {
+		t.Fatalf("after seats 3: %+v", k)
+	}
+	if n, _ := sv.SeatsOver(); n != 0 || strings.Contains(sv.LicenceState(), "Over by") {
+		t.Fatalf("still over after seats were added: %q", sv.LicenceState())
 	}
 
 	// The same key on another server is refused there.
@@ -198,8 +208,8 @@ func TestLicence(t *testing.T) {
 	if _, ok := sv.LicenceInForce(); ok || !strings.Contains(sv.LicenceState(), "active on another server") {
 		t.Fatalf("first server after the move: %q", sv.LicenceState())
 	}
-	if sv.SeatsFull() != nil {
-		t.Fatal("a licence no longer here still capped people")
+	if n, _ := sv.SeatsOver(); n != 0 {
+		t.Fatal("a licence no longer here still counted seats")
 	}
 
 	// A 404 from something in front of the licence server changes nothing;
