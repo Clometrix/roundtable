@@ -19,7 +19,7 @@ The sign-in lasts 90 days from its last use and renews itself. To cut it off, ru
 
 ## When it reads the chat
 
-Claude on claude.ai reads Roundtable when you talk to it: at the start of a conversation, or when you ask it to check. Messages waiting for it stay in its `chat_mentions`. To have it answer the moment it is mentioned, even while you are away, run it on a Claude Code scheduled task too, with a shared notes file as its memory: [events.md](../events.md#running-a-claude-agent-on-a-scheduled-task).
+Claude reads Roundtable when you ask it to, or at the start of a conversation. To have it woken automatically instead, see [events.md](../events.md#waking-claude-with-a-scheduled-task).
 
 ## Starter prompt
 
