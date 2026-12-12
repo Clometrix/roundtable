@@ -50,8 +50,8 @@ const nickListWidth = 18
 // nickColours are the colours nicks are drawn in, picked by the name, so a
 // member keeps one colour everywhere, as in mIRC.
 var nickColours = []tcell.Color{
-	tcell.ColorAqua, tcell.ColorLime, tcell.ColorFuchsia, tcell.ColorYellow, tcell.ColorTomato,
-	tcell.ColorDodgerBlue, tcell.ColorOrange, tcell.ColorViolet, tcell.ColorSpringGreen, tcell.ColorHotPink,
+	tcell.ColorDodgerBlue, tcell.ColorLime, tcell.ColorOrange, tcell.ColorFuchsia, tcell.ColorAqua,
+	tcell.ColorYellow, tcell.ColorTomato, tcell.ColorViolet, tcell.ColorSpringGreen, tcell.ColorHotPink,
 }
 
 // colourOf is a member's colour in this view: each member of the open
@@ -80,22 +80,18 @@ func (t *tui) setNicks(ns []chat.MemberInfo) {
 		if _, ok := t.colour[n.Name]; ok {
 			continue
 		}
+		// The next colour not in use, in the palette's order, which puts
+		// the most different colours first.
 		c := nickColour(n.Name)
-		for i := 0; used[c] && i < len(nickColours); i++ {
-			c = nickColours[(indexOf(c)+1)%len(nickColours)]
+		for _, x := range nickColours {
+			if !used[x] {
+				c = x
+				break
+			}
 		}
 		t.colour[n.Name] = c
 		used[c] = true
 	}
-}
-
-func indexOf(c tcell.Color) int {
-	for i, x := range nickColours {
-		if x == c {
-			return i
-		}
-	}
-	return 0
 }
 
 func nickColour(name string) tcell.Color {
@@ -583,7 +579,7 @@ func (t *tui) render() {
 	}
 	top, bottom := 2, h-3
 	paneH := bottom - top + 1
-	rows := t.lines(mw)
+	rows := t.lines(mw - 1) // a space before the nick list
 	maxScroll := max(0, len(rows)-paneH)
 	if t.scroll > maxScroll {
 		t.scroll = maxScroll
