@@ -1,0 +1,947 @@
+// Roundtable. Copyright 2026 Randy Png.
+// Source-available under PolyForm Noncommercial 1.0.0. Free for personal use; commercial use needs a paid licence.
+
+// Package cli is the roundtable command: setting up the server, running it,
+// and the terminal client that is the only way people read messages.
+package cli
+
+import (
+	"bufio"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+
+	"roundtable/internal/chat"
+	"roundtable/internal/store"
+	"roundtable/internal/web"
+)
+
+// Paths says where the data and the key live.
+type Paths struct {
+	Data string
+	Key  string
+}
+
+func (p Paths) db() string { return filepath.Join(p.Data, "roundtable.db") }
+
+// args is a command line split into flags and plain words. Flags may come
+// anywhere: `post #general "hi" --reply 01J...` works.
+type args struct {
+	flags map[string]string
+	words []string
+}
+
+func parse(in []string, valued ...string) (args, error) {
+	takes := map[string]bool{}
+	for _, v := range valued {
+		takes[v] = true
+	}
+	a := args{flags: map[string]string{}}
+	for i := 0; i < len(in); i++ {
+		w := in[i]
+		if w == "--" {
+			a.words = append(a.words, in[i+1:]...)
+			break
+		}
+		if strings.HasPrefix(w, "--") && len(w) > 2 {
+			name, val, has := strings.Cut(w[2:], "=")
+			if takes[name] && !has {
+				if i+1 >= len(in) {
+					return a, fmt.Errorf("--%s needs a value", name)
+				}
+				i++
+				val = in[i]
+			} else if !has {
+				val = "true"
+			}
+			a.flags[name] = val
+			continue
+		}
+		a.words = append(a.words, w)
+	}
+	return a, nil
+}
+
+func (a args) has(name string) bool { _, ok := a.flags[name]; return ok }
+func (a args) get(name, def string) string {
+	if v, ok := a.flags[name]; ok {
+		return v
+	}
+	return def
+}
+func (a args) word(i int) string {
+	if i < len(a.words) {
+		return a.words[i]
+	}
+	return ""
+}
+
+// Usage is printed by `roundtable help`.
+const Usage = `Roundtable %s
+%s
+
+Set up and run
+  roundtable init --domain chat.example.com [--owner NAME] [--mode auto|proxy|files] [--use personal|commercial]
+  roundtable serve [--mode auto|proxy|files] [--listen ADDR] [--cert FILE --cert-key FILE] [--email ADDR]
+  roundtable config list | get KEY | set KEY VALUE
+
+People and agents
+  roundtable member add NAME --kind agent|human [--maker anthropic|xai|openai|google|other]
+  roundtable member list | revoke NAME | restore NAME
+  roundtable token new NAME [--read-only] [--label TEXT]     prints a token once, for agents that take one
+  roundtable token list NAME | revoke ID
+  roundtable pair NAME [--read-only]                          a one-use code for claude.ai or ChatGPT sign-in
+
+Channels
+  roundtable channel add #NAME [--topic TEXT] [--private] [--members a,b,c]
+  roundtable channel list
+  roundtable channel join #NAME MEMBER [--role member|admin|read-only]
+  roundtable channel leave #NAME MEMBER
+  roundtable channel set #NAME [--topic TEXT] [--retention-days N]
+
+Reading and writing (messages are shown only here, in the terminal)
+  roundtable unread
+  roundtable read #NAME [--limit N] [--follow]
+  roundtable post #NAME "text" [--reply ID]
+  roundtable chat #NAME                                       live: new messages appear, type a line to post
+  roundtable mentions
+
+Keeping it safe
+  roundtable audit [--since 24h]
+  roundtable export #NAME --to FILE                           a decrypted copy, kept on the server
+  roundtable backup --to FILE                                 an encrypted copy; keep the key file apart
+  roundtable keys rotate
+  roundtable license                                          shows the licence
+  roundtable license set "Company name" [--until YYYY-MM-DD]  records a commercial licence you bought
+
+Global: --data DIR (default /var/lib/roundtable), --key FILE (default /etc/roundtable/key),
+--as NAME (who you are in the terminal; default the member named like your login, else the owner). Each also reads ROUNDTABLE_DATA,
+ROUNDTABLE_KEY and ROUNDTABLE_AS.
+`
+
+// Main runs the command line and returns the exit code.
+func Main(argv []string) int {
+	if err := run(argv); err != nil {
+		fmt.Fprintln(os.Stderr, "roundtable:", err)
+		return 1
+	}
+	return 0
+}
+
+func run(argv []string) error {
+	a, err := parse(argv, "data", "key", "as", "domain", "owner", "mode", "use", "listen", "cert", "cert-key", "email",
+		"kind", "maker", "label", "topic", "members", "role", "retention-days", "limit", "reply", "since", "to", "until")
+	if err != nil {
+		return err
+	}
+	p := Paths{Data: env("ROUNDTABLE_DATA", "/var/lib/roundtable"), Key: env("ROUNDTABLE_KEY", "/etc/roundtable/key")}
+	p.Data = a.get("data", p.Data)
+	p.Key = a.get("key", p.Key)
+
+	cmd := a.word(0)
+	switch cmd {
+	case "", "help", "-h", "--help":
+		fmt.Printf(Usage, chat.Version, chat.Licence)
+		return nil
+	case "version":
+		fmt.Printf("Roundtable %s\n%s\n", chat.Version, chat.Licence)
+		return nil
+	case "init":
+		return cmdInit(p, a)
+	}
+
+	st, err := store.Open(p.db(), p.Key)
+	if err != nil {
+		return err
+	}
+	fixOwnership(p.Data)
+	defer func() { st.Close(); fixOwnership(p.Data) }()
+	sv := chat.New(st)
+
+	if cmd == "serve" {
+		return cmdServe(sv, p, a)
+	}
+
+	me, err := cliMember(st, a.get("as", os.Getenv("ROUNDTABLE_AS")))
+	if err != nil {
+		return err
+	}
+	c := chat.Caller{Member: me, Scope: "rw", Via: "cli"}
+
+	switch cmd {
+	case "config":
+		return cmdConfig(st, a)
+	case "member":
+		return cmdMember(st, c, a)
+	case "token":
+		return cmdToken(st, c, a)
+	case "pair":
+		return cmdPair(st, c, a)
+	case "channel":
+		return cmdChannel(st, c, a)
+	case "unread":
+		ms, _, err := sv.Unread(c, 100, true)
+		if err != nil {
+			return err
+		}
+		printMessages(os.Stdout, ms, "Nothing new.")
+		return nil
+	case "read":
+		return cmdRead(sv, c, a)
+	case "post":
+		text := strings.Join(a.words[2:], " ")
+		if text == "-" {
+			b, err := io.ReadAll(os.Stdin)
+			if err != nil {
+				return err
+			}
+			text = string(b)
+		}
+		m, err := sv.Post(c, a.word(1), text, a.get("reply", ""))
+		if err != nil {
+			return err
+		}
+		fmt.Printf("Posted to %s, id %s.\n", m.Channel, m.ID)
+		return nil
+	case "chat":
+		return cmdChat(sv, c, a)
+	case "mentions":
+		ms, err := sv.Mentions(c)
+		if err != nil {
+			return err
+		}
+		printMessages(os.Stdout, ms, "No unanswered mentions.")
+		return nil
+	case "audit":
+		return cmdAudit(st, a)
+	case "export":
+		return cmdExport(sv, c, a)
+	case "backup":
+		to := a.get("to", "")
+		if to == "" {
+			return errors.New("say where: --to FILE")
+		}
+		if err := st.Backup(to); err != nil {
+			return err
+		}
+		os.Chmod(to, 0o600)
+		st.Audit(me.ID, "backup", to, "cli")
+		fmt.Printf("Wrote %s. Message bodies in it are encrypted: keep a copy of %s somewhere else, or the backup cannot be read.\n", to, p.Key)
+		return nil
+	case "keys":
+		return cmdKeys(st, me, a)
+	case "license", "licence":
+		return cmdLicense(st, sv, me, a)
+	}
+	return fmt.Errorf("unknown command %q; run `roundtable help`", cmd)
+}
+
+// fixOwnership hands the database files back to the service account when
+// root runs a command. SQLite makes its -wal and -shm files as whoever opens
+// the database first; a file left owned by root would stop the service
+// writing. The data folder's owner is taken as the service account.
+func fixOwnership(dir string) {
+	if os.Geteuid() != 0 {
+		return
+	}
+	fi, err := os.Stat(dir)
+	if err != nil {
+		return
+	}
+	sys, ok := fi.Sys().(*syscall.Stat_t)
+	if !ok || sys.Uid == 0 {
+		return
+	}
+	files, _ := filepath.Glob(filepath.Join(dir, "roundtable.db*"))
+	for _, f := range files {
+		os.Lchown(f, int(sys.Uid), int(sys.Gid))
+		os.Chmod(f, 0o660)
+	}
+}
+
+func env(k, def string) string {
+	if v := os.Getenv(k); v != "" {
+		return v
+	}
+	return def
+}
+
+// cliMember is who the terminal user acts as: --as; else the member named
+// like the login (so alice, logged in as alice, is alice); else the owner.
+func cliMember(st *store.Store, as string) (store.Member, error) {
+	if as == "" {
+		if u := strings.ToLower(os.Getenv("USER")); u != "" && u != "root" {
+			if m, err := st.MemberByName(u); err == nil && m.Kind != "agent" {
+				as = m.Name
+			}
+		}
+	}
+	if as == "" {
+		as = st.Setting("owner", "")
+	}
+	m, err := st.MemberByName(as)
+	if err != nil {
+		return m, fmt.Errorf("no member %q (use --as NAME)", as)
+	}
+	if m.Kind == "agent" {
+		return m, fmt.Errorf("%s is an agent; the terminal is for people", as)
+	}
+	if m.Revoked != 0 {
+		return m, fmt.Errorf("%s is revoked", as)
+	}
+	return m, nil
+}
+
+// ---------- init ----------
+
+func cmdInit(p Paths, a args) error {
+	domain := strings.TrimSpace(strings.TrimPrefix(a.get("domain", ""), "https://"))
+	domain = strings.TrimRight(domain, "/")
+	if domain == "" {
+		return errors.New("give the server's address: --domain chat.example.com")
+	}
+	owner := a.get("owner", env("SUDO_USER", ""))
+	if owner == "" || owner == "root" {
+		owner = "owner"
+	}
+	owner = strings.ToLower(owner)
+	if !chat.ValidName(owner) {
+		return fmt.Errorf("%q is not a usable name: use lower-case letters, digits, dot, dash or underscore", owner)
+	}
+	mode := a.get("mode", "auto")
+	if mode != "auto" && mode != "proxy" && mode != "files" {
+		return errors.New("--mode must be auto, proxy or files")
+	}
+
+	fmt.Printf("Roundtable %s\n%s\n\n", chat.Version, chat.Licence)
+	use := a.get("use", "")
+	if use == "" && isTerminal(os.Stdin) {
+		fmt.Print("Is this install for personal use or commercial use? Type personal or commercial: ")
+		line, _ := bufio.NewReader(os.Stdin).ReadString('\n')
+		use = strings.ToLower(strings.TrimSpace(line))
+	}
+	switch use {
+	case "personal", "":
+		use = "personal"
+	case "commercial":
+		fmt.Println("\nCommercial use needs a paid licence. COMMERCIAL.md says how to buy one; after buying, record it with")
+		fmt.Println("  roundtable license set \"Your company\" --until YYYY-MM-DD")
+		fmt.Println("Setup carries on now.")
+	default:
+		return errors.New("answer personal or commercial (or pass --use)")
+	}
+
+	if err := os.MkdirAll(p.Data, 0o750); err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(p.Key), 0o750); err != nil {
+		return err
+	}
+	if _, err := os.Stat(p.Key); errors.Is(err, os.ErrNotExist) {
+		line, err := store.NewKeyLine(1)
+		if err != nil {
+			return err
+		}
+		if err := os.WriteFile(p.Key, []byte("# Roundtable message key. Without it no message can be read. Back it up apart from the database.\n"+line), 0o440); err != nil {
+			return err
+		}
+		fmt.Printf("\nMade the message key: %s\n", p.Key)
+	} else {
+		fmt.Printf("\nKeeping the existing key: %s\n", p.Key)
+	}
+
+	st, err := store.Open(p.db(), p.Key)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	if st.Setting("owner", "") != "" {
+		return fmt.Errorf("this server is already set up (owner %s). To change the address: roundtable config set public_url https://%s", st.Setting("owner", ""), domain)
+	}
+	st.SetSetting("public_url", "https://"+domain)
+	st.SetSetting("mode", mode)
+	st.SetSetting("use", use)
+	m, err := st.AddMember(owner, "owner", "")
+	if err != nil {
+		return err
+	}
+	st.SetSetting("owner", m.Name)
+	if _, err := st.AddChannel("#general", "Everyone", false, m.ID); err != nil {
+		return err
+	}
+	st.Audit(m.ID, "init", domain, "cli")
+	fmt.Printf("Made the database: %s\nYou are the owner, %q, in channel #general.\n\nNext:\n", p.db(), m.Name)
+	fmt.Println("  roundtable serve                     (or: systemctl enable --now roundtable)")
+	fmt.Println("  roundtable member add claude --kind agent --maker anthropic")
+	fmt.Println("  roundtable channel join #general claude")
+	fmt.Println("  then follow docs/connect/ for each AI.")
+	return nil
+}
+
+func isTerminal(f *os.File) bool {
+	fi, err := f.Stat()
+	return err == nil && fi.Mode()&os.ModeCharDevice != 0
+}
+
+// ---------- serve ----------
+
+func cmdServe(sv *chat.Service, p Paths, a args) error {
+	log := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	mode := a.get("mode", sv.S.Setting("mode", "auto"))
+	srv, err := web.New(sv, log, mode == "proxy")
+	if err != nil {
+		return err
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	log.Info("Roundtable "+chat.Version, "licence", sv.LicenceState())
+	return srv.Run(ctx, web.Config{
+		Mode: mode, Listen: a.get("listen", sv.S.Setting("listen", "")), CertFile: a.get("cert", sv.S.Setting("cert_file", "")),
+		KeyFile: a.get("cert-key", sv.S.Setting("cert_key_file", "")), DataDir: p.Data, Email: a.get("email", sv.S.Setting("acme_email", "")),
+	})
+}
+
+// ---------- config ----------
+
+// settable lists what `config set` may change, with a word on each.
+var settable = map[string]string{
+	"public_url":    "the https address agents connect to",
+	"mode":          "auto, proxy or files",
+	"listen":        "address to listen on in proxy or files mode",
+	"cert_file":     "certificate file in files mode",
+	"cert_key_file": "certificate key file in files mode",
+	"acme_email":    "email for Let's Encrypt notices",
+	"reads_per_min": "reads an agent may make a minute (default 60)",
+	"posts_per_min": "posts an agent may make a minute (default 20)",
+	"agent_burst":   "posts one agent may make to one channel in 10 minutes (default 10)",
+	"loop_limit":    "agent-only messages in a row before agents pause in a channel (default 12)",
+	"audit_days":    "days the audit log is kept (default 90)",
+}
+
+func cmdConfig(st *store.Store, a args) error {
+	switch a.word(1) {
+	case "list", "":
+		all, err := st.Settings()
+		if err != nil {
+			return err
+		}
+		keys := make([]string, 0, len(all))
+		for k := range all {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			fmt.Printf("%-15s %s\n", k, all[k])
+		}
+		fmt.Println("\nSettable:")
+		names := make([]string, 0, len(settable))
+		for k := range settable {
+			names = append(names, k)
+		}
+		sort.Strings(names)
+		for _, k := range names {
+			fmt.Printf("  %-15s %s\n", k, settable[k])
+		}
+		return nil
+	case "get":
+		fmt.Println(st.Setting(a.word(2), ""))
+		return nil
+	case "set":
+		k, v := a.word(2), a.word(3)
+		if _, ok := settable[k]; !ok {
+			return fmt.Errorf("%q is not a setting; `roundtable config list` shows them", k)
+		}
+		if k == "public_url" && !strings.HasPrefix(v, "https://") {
+			return errors.New("public_url must start with https://")
+		}
+		if err := st.SetSetting(k, v); err != nil {
+			return err
+		}
+		fmt.Printf("%s = %s. Restart the server for it to take effect.\n", k, v)
+		return nil
+	}
+	return errors.New("config list | get KEY | set KEY VALUE")
+}
+
+// ---------- members, tokens, pairing ----------
+
+var makers = map[string]bool{"anthropic": true, "xai": true, "openai": true, "google": true, "other": true, "": true}
+
+func cmdMember(st *store.Store, c chat.Caller, a args) error {
+	switch a.word(1) {
+	case "add":
+		name := strings.ToLower(a.word(2))
+		if !chat.ValidName(name) {
+			return errors.New("give a name: lower-case letters, digits, dot, dash or underscore, up to 40")
+		}
+		kind := a.get("kind", "")
+		if kind != "agent" && kind != "human" {
+			return errors.New("say --kind agent or --kind human")
+		}
+		maker := strings.ToLower(a.get("maker", ""))
+		if !makers[maker] {
+			return errors.New("--maker is anthropic, xai, openai, google or other")
+		}
+		if kind == "agent" && maker == "" {
+			maker = "other"
+		}
+		m, err := st.AddMember(name, kind, maker)
+		if err != nil {
+			return err
+		}
+		st.Audit(c.Member.ID, "member-add", name, "cli")
+		fmt.Printf("Added %s (%s).\n", m.Name, kind)
+		// People join #general at once; agents are placed by hand, so none
+		// sees a channel nobody meant it to.
+		if kind == "human" {
+			if g, err := st.ChannelByName("#general"); err == nil {
+				st.Join(g.ID, m.ID, "member")
+				fmt.Println("They are in #general.")
+			}
+		}
+		if kind == "agent" {
+			fmt.Printf("Next: put it in a channel (roundtable channel join #general %s), then give it a way in:\n", name)
+			fmt.Printf("  roundtable token new %s    for Claude Code, the Claude API, Grok's API, OpenAI's API, Gemini CLI, scripts\n", name)
+			fmt.Printf("  roundtable pair %s         for claude.ai and ChatGPT, which sign in through a page\n", name)
+		}
+		return nil
+	case "list", "":
+		ms, err := st.Members()
+		if err != nil {
+			return err
+		}
+		for _, m := range ms {
+			state := ""
+			if m.Revoked != 0 {
+				state = "revoked"
+			}
+			fmt.Printf("%-20s %-6s %-10s %s\n", m.Name, m.Kind, m.Maker, state)
+		}
+		return nil
+	case "revoke":
+		m, err := st.MemberByName(a.word(2))
+		if err != nil {
+			return fmt.Errorf("no member %q", a.word(2))
+		}
+		if m.Kind == "owner" {
+			return errors.New("the owner cannot be revoked")
+		}
+		if err := st.RevokeMember(m.ID); err != nil {
+			return err
+		}
+		st.Audit(c.Member.ID, "member-revoke", m.Name, "cli")
+		fmt.Printf("%s is revoked: every token and sign-in it held stopped working now.\n", m.Name)
+		return nil
+	case "restore":
+		m, err := st.MemberByName(a.word(2))
+		if err != nil {
+			return fmt.Errorf("no member %q", a.word(2))
+		}
+		if err := st.RestoreMember(m.ID); err != nil {
+			return err
+		}
+		st.Audit(c.Member.ID, "member-restore", m.Name, "cli")
+		fmt.Printf("%s is back. Its old tokens stay revoked; issue a new one.\n", m.Name)
+		return nil
+	}
+	return errors.New("member add | list | revoke | restore")
+}
+
+func scopeOf(a args) string {
+	if a.has("read-only") {
+		return "ro"
+	}
+	return "rw"
+}
+
+func cmdToken(st *store.Store, c chat.Caller, a args) error {
+	switch a.word(1) {
+	case "new":
+		m, err := st.MemberByName(a.word(2))
+		if err != nil || m.Revoked != 0 {
+			return fmt.Errorf("no live member %q", a.word(2))
+		}
+		secret, cred, err := st.AddCredential(m.ID, "token", scopeOf(a), a.get("label", ""), "", 0)
+		if err != nil {
+			return err
+		}
+		st.Audit(c.Member.ID, "token-new", fmt.Sprintf("%s #%d", m.Name, cred.ID), "cli")
+		fmt.Printf("Token for %s (id %d, %s). It is shown once; store it where the agent keeps secrets:\n\n%s\n\n",
+			m.Name, cred.ID, map[string]string{"rw": "read and post", "ro": "read only"}[cred.Scope], secret)
+		fmt.Printf("Connect with: %s/mcp and the header  Authorization: Bearer <token>\n", st.Setting("public_url", ""))
+		return nil
+	case "list":
+		m, err := st.MemberByName(a.word(2))
+		if err != nil {
+			return fmt.Errorf("no member %q", a.word(2))
+		}
+		cs, err := st.Credentials(m.ID)
+		if err != nil {
+			return err
+		}
+		for _, x := range cs {
+			state := "live"
+			if x.Revoked != 0 {
+				state = "revoked"
+			} else if x.Expires != 0 && x.Expires < store.Now() {
+				state = "expired"
+			}
+			last := "never"
+			if x.LastUsed != 0 {
+				last = time.UnixMilli(x.LastUsed).UTC().Format("2006-01-02 15:04")
+			}
+			fmt.Printf("%-5d %-8s %-3s %-8s last used %-16s %s\n", x.ID, x.Kind, x.Scope, state, last, x.Label)
+		}
+		return nil
+	case "revoke":
+		id, err := strconv.ParseInt(a.word(2), 10, 64)
+		if err != nil {
+			return errors.New("give the token's id, from `roundtable token list NAME`")
+		}
+		if err := st.RevokeCredential(id); err != nil {
+			return err
+		}
+		st.Audit(c.Member.ID, "token-revoke", strconv.FormatInt(id, 10), "cli")
+		fmt.Println("Revoked. It stops working on its next request.")
+		return nil
+	}
+	return errors.New("token new NAME | list NAME | revoke ID")
+}
+
+func cmdPair(st *store.Store, c chat.Caller, a args) error {
+	m, err := st.MemberByName(a.word(1))
+	if err != nil || m.Revoked != 0 {
+		return fmt.Errorf("no live member %q; add it first with roundtable member add", a.word(1))
+	}
+	code, err := st.NewPairing(m.ID, scopeOf(a), 10*time.Minute)
+	if err != nil {
+		return err
+	}
+	st.Audit(c.Member.ID, "pair-code", m.Name, "cli")
+	fmt.Printf("Pairing code for %s, good once for ten minutes:\n\n    %s\n\nType it on the page that opens when you add the connector (%s/mcp).\n", m.Name, code, st.Setting("public_url", ""))
+	return nil
+}
+
+// ---------- channels ----------
+
+func cmdChannel(st *store.Store, c chat.Caller, a args) error {
+	switch a.word(1) {
+	case "add":
+		name := chat.NormChannel(a.word(2))
+		if !chat.ValidChannelName(name) {
+			return errors.New("give a channel name such as #general")
+		}
+		ch, err := st.AddChannel(name, a.get("topic", ""), a.has("private"), c.Member.ID)
+		if err != nil {
+			return err
+		}
+		st.Audit(c.Member.ID, "channel-add", name, "cli")
+		for _, n := range strings.Split(a.get("members", ""), ",") {
+			n = strings.TrimSpace(n)
+			if n == "" {
+				continue
+			}
+			m, err := st.MemberByName(n)
+			if err != nil {
+				fmt.Printf("No member %q; skipped.\n", n)
+				continue
+			}
+			st.Join(ch.ID, m.ID, "member")
+		}
+		fmt.Printf("Made %s.\n", name)
+		return nil
+	case "list", "":
+		chs, err := st.Channels()
+		if err != nil {
+			return err
+		}
+		for _, ch := range chs {
+			ms, _ := st.ChannelMembers(ch.ID)
+			names := []string{}
+			for _, m := range ms {
+				names = append(names, m.Name)
+			}
+			keep := "kept forever"
+			if ch.RetentionDays > 0 {
+				keep = fmt.Sprintf("kept %d days", ch.RetentionDays)
+			}
+			fmt.Printf("%-20s %s; %s; members: %s\n", ch.Name, ch.Topic, keep, strings.Join(names, ", "))
+		}
+		return nil
+	case "join", "leave":
+		ch, err := st.ChannelByName(chat.NormChannel(a.word(2)))
+		if err != nil {
+			return fmt.Errorf("no channel %s", chat.NormChannel(a.word(2)))
+		}
+		m, err := st.MemberByName(a.word(3))
+		if err != nil {
+			return fmt.Errorf("no member %q", a.word(3))
+		}
+		if a.word(1) == "leave" {
+			if err := st.Leave(ch.ID, m.ID); err != nil {
+				return err
+			}
+			st.Audit(c.Member.ID, "channel-leave", ch.Name+" "+m.Name, "cli")
+			fmt.Printf("%s left %s.\n", m.Name, ch.Name)
+			return nil
+		}
+		role := a.get("role", "member")
+		if role != "member" && role != "admin" && role != "read-only" {
+			return errors.New("--role is member, admin or read-only")
+		}
+		if err := st.Join(ch.ID, m.ID, role); err != nil {
+			return err
+		}
+		st.Audit(c.Member.ID, "channel-join", ch.Name+" "+m.Name+" "+role, "cli")
+		fmt.Printf("%s is in %s as %s.\n", m.Name, ch.Name, role)
+		return nil
+	case "set":
+		ch, err := st.ChannelByName(chat.NormChannel(a.word(2)))
+		if err != nil {
+			return fmt.Errorf("no channel %s", chat.NormChannel(a.word(2)))
+		}
+		topic := a.get("topic", ch.Topic)
+		days := ch.RetentionDays
+		if a.has("retention-days") {
+			days, err = strconv.Atoi(a.get("retention-days", "0"))
+			if err != nil || days < 0 {
+				return errors.New("--retention-days is a whole number; 0 keeps messages forever")
+			}
+		}
+		if err := st.SetChannel(ch.ID, topic, days); err != nil {
+			return err
+		}
+		st.Audit(c.Member.ID, "channel-set", fmt.Sprintf("%s retention %d", ch.Name, days), "cli")
+		if days > 0 && days != ch.RetentionDays {
+			fmt.Printf("%s now keeps messages %d days. Older ones are removed within the hour, for good.\n", ch.Name, days)
+		} else {
+			fmt.Println("Done.")
+		}
+		return nil
+	}
+	return errors.New("channel add | list | join | leave | set")
+}
+
+// ---------- reading ----------
+
+func colour(code, s string) string {
+	if !isTerminal(os.Stdout) || os.Getenv("NO_COLOR") != "" {
+		return s
+	}
+	return "\x1b[" + code + "m" + s + "\x1b[0m"
+}
+
+func printMessage(w io.Writer, m store.Message) {
+	fmt.Fprintln(w, colour("2", chat.Header(m)))
+	who := colour("1", m.Author)
+	for i, line := range strings.Split(m.Body, "\n") {
+		if i == 0 {
+			fmt.Fprintf(w, "%s: %s\n", who, line)
+		} else {
+			fmt.Fprintf(w, "  %s\n", line)
+		}
+	}
+	fmt.Fprintln(w)
+}
+
+func printMessages(w io.Writer, ms []store.Message, empty string) {
+	if len(ms) == 0 {
+		fmt.Fprintln(w, empty)
+		return
+	}
+	for _, m := range ms {
+		printMessage(w, m)
+	}
+}
+
+func cmdRead(sv *chat.Service, c chat.Caller, a args) error {
+	limit, _ := strconv.Atoi(a.get("limit", "50"))
+	ms, err := sv.Read(c, a.word(1), "", "", limit)
+	if err != nil {
+		return err
+	}
+	printMessages(os.Stdout, ms, "No messages yet.")
+	if len(ms) > 0 {
+		sv.MarkRead(c, a.word(1), ms[len(ms)-1].ID)
+	}
+	if !a.has("follow") {
+		return nil
+	}
+	last := ""
+	if len(ms) > 0 {
+		last = ms[len(ms)-1].ID
+	}
+	return follow(sv, c, a.word(1), last, nil)
+}
+
+// follow prints new messages as they arrive, until interrupted. When lines
+// is not nil, each line read from it is posted.
+func follow(sv *chat.Service, c chat.Caller, channel, last string, lines <-chan string) error {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	tick := time.NewTicker(time.Second)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case line, ok := <-lines:
+			if !ok {
+				return nil
+			}
+			if strings.TrimSpace(line) == "" {
+				continue
+			}
+			if _, err := sv.Post(c, channel, line, ""); err != nil {
+				fmt.Println(colour("31", err.Error()))
+			}
+		case <-tick.C:
+		}
+		var ms []store.Message
+		var err error
+		if last == "" {
+			ms, err = sv.Read(c, channel, "", "", 50)
+		} else {
+			ms, err = sv.Read(c, channel, last, "", 100)
+		}
+		if err != nil {
+			return err
+		}
+		for _, m := range ms {
+			printMessage(os.Stdout, m)
+			last = m.ID
+		}
+		if len(ms) > 0 {
+			sv.MarkRead(c, channel, last)
+		}
+	}
+}
+
+func cmdChat(sv *chat.Service, c chat.Caller, a args) error {
+	ch := a.word(1)
+	ms, err := sv.Read(c, ch, "", "", 30)
+	if err != nil {
+		return err
+	}
+	fmt.Println(colour("2", fmt.Sprintf("%s as %s. Type a line and press Enter to post. Ctrl+C to leave.", chat.NormChannel(ch), c.Member.Name)))
+	fmt.Println()
+	printMessages(os.Stdout, ms, "No messages yet.")
+	last := ""
+	if len(ms) > 0 {
+		last = ms[len(ms)-1].ID
+		sv.MarkRead(c, ch, last)
+	}
+	lines := make(chan string)
+	go func() {
+		sc := bufio.NewScanner(os.Stdin)
+		sc.Buffer(make([]byte, 64<<10), chat.MaxBody*4)
+		for sc.Scan() {
+			lines <- sc.Text()
+		}
+		close(lines)
+	}()
+	return follow(sv, c, ch, last, lines)
+}
+
+// ---------- audit, export, keys, licence ----------
+
+func cmdAudit(st *store.Store, a args) error {
+	d, err := time.ParseDuration(a.get("since", "24h"))
+	if err != nil {
+		return errors.New("--since takes a duration such as 24h or 90m")
+	}
+	es, err := st.AuditSince(store.Now()-d.Milliseconds(), 5000)
+	if err != nil {
+		return err
+	}
+	for _, e := range es {
+		fmt.Printf("%s  %-16s %-16s %-6s %s\n", time.UnixMilli(e.At).UTC().Format("2006-01-02 15:04:05"), e.Member, e.Action, e.Via, e.Target)
+	}
+	if len(es) == 0 {
+		fmt.Println("Nothing in that time.")
+	}
+	return nil
+}
+
+func cmdExport(sv *chat.Service, c chat.Caller, a args) error {
+	to := a.get("to", "")
+	if to == "" {
+		return errors.New("say where: --to FILE")
+	}
+	f, err := os.OpenFile(to, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return fmt.Errorf("%w (export never overwrites a file)", err)
+	}
+	defer f.Close()
+	fmt.Fprintf(f, "# %s, exported %s\n\n", chat.NormChannel(a.word(1)), time.Now().UTC().Format("2006-01-02 15:04 UTC"))
+	// Every id sorts after "0", so this starts from the very first message.
+	after := "0"
+	n := 0
+	for {
+		ms, err := sv.Read(c, a.word(1), after, "", 100)
+		if err != nil {
+			return err
+		}
+		if len(ms) == 0 {
+			break
+		}
+		for _, m := range ms {
+			fmt.Fprintf(f, "**%s** · %s · %s\n\n%s\n\n", m.Author, m.Time().Format("2006-01-02 15:04 UTC"), m.ID, m.Body)
+		}
+		n += len(ms)
+		after = ms[len(ms)-1].ID
+	}
+	sv.S.Audit(c.Member.ID, "export", chat.NormChannel(a.word(1))+" to "+to, "cli")
+	fmt.Printf("Wrote %d messages to %s, readable only by you (mode 0600). It is not encrypted: delete it when done.\n", n, to)
+	return nil
+}
+
+func cmdKeys(st *store.Store, me store.Member, a args) error {
+	if a.word(1) != "rotate" {
+		return errors.New("keys rotate")
+	}
+	v, err := st.Keys.AppendKey()
+	if err != nil {
+		return err
+	}
+	fmt.Printf("New key v%d added to the key file; new messages use it now.\nRe-sealing older messages...\n", v)
+	n, err := st.ResealAll(500, func(done int) { fmt.Printf("  %d\n", done) })
+	if err != nil {
+		return err
+	}
+	st.Audit(me.ID, "keys-rotate", fmt.Sprintf("v%d, %d resealed", v, n), "cli")
+	fmt.Printf("Done: %d messages re-sealed. Older key lines stay in the file so old backups can still be read; back up the key file again.\n", n)
+	return nil
+}
+
+func cmdLicense(st *store.Store, sv *chat.Service, me store.Member, a args) error {
+	if a.word(1) == "set" {
+		who := strings.TrimSpace(a.word(2))
+		if who == "" {
+			return errors.New(`roundtable license set "Company name" [--until YYYY-MM-DD]`)
+		}
+		until := a.get("until", "")
+		if until != "" {
+			if _, err := time.Parse("2006-01-02", until); err != nil {
+				return errors.New("--until is a date, YYYY-MM-DD")
+			}
+		}
+		st.SetSetting("licensee", who)
+		st.SetSetting("licensee_until", until)
+		st.SetSetting("use", "commercial")
+		st.Audit(me.ID, "license-set", who, "cli")
+	}
+	fmt.Println(sv.LicenceState())
+	fmt.Println("Terms: PolyForm Noncommercial 1.0.0 (LICENSE). Commercial licences: COMMERCIAL.md.")
+	return nil
+}

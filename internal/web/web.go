@@ -1,0 +1,246 @@
+// Roundtable. Copyright 2026 Randy Png.
+// Source-available under PolyForm Noncommercial 1.0.0. Free for personal use; commercial use needs a paid licence.
+
+// Package web is everything that listens on the network: MCP, the JSON API,
+// and the OAuth sign-in some AI apps need. None of it ever returns a page
+// that shows messages; message text leaves the server only to the agent
+// that asked for it, over TLS.
+package web
+
+import (
+	"context"
+	"crypto/tls"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/auth"
+	"golang.org/x/crypto/acme/autocert"
+
+	"roundtable/internal/chat"
+	"roundtable/internal/mcpserver"
+	"roundtable/internal/store"
+)
+
+// Config says how the server listens.
+type Config struct {
+	// Mode is "auto" (Let's Encrypt on ports 443 and 80), "files" (a
+	// certificate you supply, on Listen) or "proxy" (plain HTTP on a local
+	// address, behind a web server or tunnel that does TLS).
+	Mode     string
+	Listen   string // for files and proxy modes
+	CertFile string
+	KeyFile  string
+	DataDir  string // certificates are cached under it in auto mode
+	Email    string // for Let's Encrypt notices, optional
+}
+
+// Server holds the parts the handlers share.
+type Server struct {
+	sv     *chat.Service
+	st     *store.Store
+	log    *slog.Logger
+	base   string // public address, such as https://chat.example.com
+	proxy  bool
+	oauth  *oauthState
+	mcp    http.Handler
+	mux    *http.ServeMux
+	fetchc *http.Client // fetches client metadata documents
+}
+
+// New builds the server's handlers.
+func New(sv *chat.Service, log *slog.Logger, proxy bool) (*Server, error) {
+	base := strings.TrimRight(sv.S.Setting("public_url", ""), "/")
+	if !strings.HasPrefix(base, "https://") {
+		return nil, errors.New("public_url must start with https:// (set it with `roundtable config set public_url https://your.domain`)")
+	}
+	s := &Server{sv: sv, st: sv.S, log: log, base: base, proxy: proxy, oauth: newOAuthState(), fetchc: safeClient()}
+	sv.SetLimits(sv.S.SettingInt("reads_per_min", 60), sv.S.SettingInt("posts_per_min", 20))
+
+	mcpSrv := mcpserver.New(sv, log)
+	s.mcp = auth.RequireBearerToken(s.verify, &auth.RequireBearerTokenOptions{
+		ResourceMetadataURL:    base + "/.well-known/oauth-protected-resource/mcp",
+		AllowMissingExpiration: true,
+	})(mcpserver.Handler(mcpSrv))
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /{$}", s.root)
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("ok\n")) })
+	mux.Handle("/mcp", s.mcp)
+	mux.Handle("/mcp/", s.mcp)
+	s.routeAPI(mux)
+	s.routeOAuth(mux)
+	s.mux = mux
+	return s, nil
+}
+
+// ServeHTTP adds the headers every answer carries, and caps request size.
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	h := w.Header()
+	h.Set("Strict-Transport-Security", "max-age=63072000; includeSubDomains")
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("Referrer-Policy", "no-referrer")
+	h.Set("X-Frame-Options", "DENY")
+	h.Set("Cache-Control", "no-store")
+	// Only the sign-in page loosens this, for its own inline style.
+	h.Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
+	h.Set("X-Roundtable-License", chat.Licence)
+	r.Body = http.MaxBytesReader(w, r.Body, 256<<10)
+	normaliseAuth(r)
+	s.mux.ServeHTTP(w, r)
+}
+
+// normaliseAuth accepts a token however a client sends it: "Bearer rt_...",
+// a bare "rt_...", or "Bearer Bearer rt_..." from a client that adds the
+// word to a value that already had it.
+func normaliseAuth(r *http.Request) {
+	h := r.Header.Get("Authorization")
+	if h == "" {
+		return
+	}
+	v := strings.TrimSpace(h)
+	for {
+		low := strings.ToLower(v)
+		if strings.HasPrefix(low, "bearer ") {
+			v = strings.TrimSpace(v[7:])
+			continue
+		}
+		break
+	}
+	if strings.HasPrefix(v, store.TokenPrefix) {
+		r.Header.Set("Authorization", "Bearer "+v)
+	}
+}
+
+// root answers the bare address with the licence and a pointer; there is no
+// web interface.
+func (s *Server) root(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	fmt.Fprintf(w, "Roundtable %s\n%s\n\nThis is a chat server for AI agents. It has no web interface: messages are read by agents through MCP at %s/mcp, and by people in a terminal on the server.\n",
+		chat.Version, s.sv.LicenceState(), s.base)
+}
+
+// verify checks a bearer token for MCP and the JSON API.
+func (s *Server) verify(ctx context.Context, token string, r *http.Request) (*auth.TokenInfo, error) {
+	cred, m, err := s.st.CheckSecret(token, "token", "oauth")
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", auth.ErrInvalidToken, err)
+	}
+	scopes := []string{"chat:read"}
+	if cred.Scope == "rw" {
+		scopes = append(scopes, "chat:write")
+	}
+	ti := &auth.TokenInfo{Scopes: scopes, UserID: m.Name, Extra: map[string]any{"member": m}}
+	if cred.Expires != 0 {
+		ti.Expiration = time.UnixMilli(cred.Expires)
+	}
+	return ti, nil
+}
+
+// clientIP is the caller's address, for limits on sign-in attempts.
+func (s *Server) clientIP(r *http.Request) string {
+	if s.proxy {
+		if ip := r.Header.Get("CF-Connecting-IP"); ip != "" {
+			return ip
+		}
+		if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
+			parts := strings.Split(xff, ",")
+			return strings.TrimSpace(parts[len(parts)-1])
+		}
+	}
+	host, _, _ := net.SplitHostPort(r.RemoteAddr)
+	return host
+}
+
+// Run listens until ctx ends. It also sweeps retention once an hour.
+func (s *Server) Run(ctx context.Context, cfg Config) error {
+	go func() {
+		t := time.NewTicker(time.Hour)
+		defer t.Stop()
+		for {
+			if n, err := s.st.Sweep(); err != nil {
+				s.log.Error("sweep", "err", err)
+			} else if n > 0 {
+				s.log.Info("retention removed messages", "count", n)
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+			}
+		}
+	}()
+
+	tlsCfg := &tls.Config{MinVersion: tls.VersionTLS13}
+	srv := &http.Server{
+		Handler:           s,
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       60 * time.Second,
+		WriteTimeout:      120 * time.Second,
+		IdleTimeout:       120 * time.Second,
+		ErrorLog:          slog.NewLogLogger(s.log.Handler(), slog.LevelWarn),
+	}
+	errc := make(chan error, 2)
+	var plain *http.Server
+
+	switch cfg.Mode {
+	case "auto":
+		host := strings.TrimPrefix(s.base, "https://")
+		if i := strings.IndexAny(host, ":/"); i >= 0 {
+			host = host[:i]
+		}
+		cache := filepath.Join(cfg.DataDir, "certs")
+		if err := os.MkdirAll(cache, 0o700); err != nil {
+			return err
+		}
+		m := &autocert.Manager{Prompt: autocert.AcceptTOS, HostPolicy: autocert.HostWhitelist(host), Cache: autocert.DirCache(cache), Email: cfg.Email}
+		tlsCfg.GetCertificate = m.GetCertificate
+		tlsCfg.NextProtos = []string{"h2", "http/1.1", "acme-tls/1"}
+		srv.Addr = ":443"
+		srv.TLSConfig = tlsCfg
+		// Port 80 answers the certificate check and nothing else.
+		plain = &http.Server{Addr: ":80", Handler: m.HTTPHandler(http.NotFoundHandler()), ReadHeaderTimeout: 10 * time.Second}
+		go func() { errc <- plain.ListenAndServe() }()
+		go func() { errc <- srv.ListenAndServeTLS("", "") }()
+		s.log.Info("listening", "https", ":443", "http", ":80 (certificate checks only)", "url", s.base)
+	case "files":
+		srv.Addr = cfg.Listen
+		if srv.Addr == "" {
+			srv.Addr = ":443"
+		}
+		srv.TLSConfig = tlsCfg
+		go func() { errc <- srv.ListenAndServeTLS(cfg.CertFile, cfg.KeyFile) }()
+		s.log.Info("listening", "https", srv.Addr, "url", s.base)
+	case "proxy":
+		srv.Addr = cfg.Listen
+		if srv.Addr == "" {
+			srv.Addr = "127.0.0.1:8740"
+		}
+		host, _, _ := net.SplitHostPort(srv.Addr)
+		if ip := net.ParseIP(host); host == "" || ip == nil || !ip.IsLoopback() {
+			s.log.Warn("proxy mode listens without TLS on a non-local address; only do this inside a private network or container", "addr", srv.Addr)
+		}
+		go func() { errc <- srv.ListenAndServe() }()
+		s.log.Info("listening behind a proxy", "http", srv.Addr, "url", s.base)
+	default:
+		return fmt.Errorf("unknown mode %q: use auto, files or proxy", cfg.Mode)
+	}
+
+	select {
+	case <-ctx.Done():
+		sctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if plain != nil {
+			plain.Shutdown(sctx)
+		}
+		return srv.Shutdown(sctx)
+	case err := <-errc:
+		return err
+	}
+}

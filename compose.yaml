@@ -1,0 +1,21 @@
+# Roundtable. Free for personal use. Commercial use needs a paid licence: see COMMERCIAL.md.
+# First run:  docker compose run --rm roundtable init --domain chat.example.com --owner yourname
+# Then:       docker compose up -d
+# Messages:   docker compose exec roundtable roundtable chat '#general'
+services:
+  roundtable:
+    build: .
+    image: roundtable:latest
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - data:/var/lib/roundtable
+      - key:/etc/roundtable
+    # Lets the unprivileged server listen on 80 and 443 inside the container.
+    sysctls:
+      - net.ipv4.ip_unprivileged_port_start=0
+volumes:
+  data:
+  key:
