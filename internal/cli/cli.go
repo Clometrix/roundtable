@@ -947,6 +947,7 @@ func follow(sv *chat.Service, c chat.Caller, channel, last string, lines <-chan 
 			if strings.TrimSpace(line) == "" {
 				continue
 			}
+			eraseTyped(line)
 			if _, err := sv.Post(c, channel, line, ""); err != nil {
 				fmt.Println(colour("31", err.Error()))
 			}
@@ -969,6 +970,24 @@ func follow(sv *chat.Service, c chat.Caller, channel, last string, lines <-chan 
 			sv.MarkRead(c, channel, last)
 		}
 	}
+}
+
+// eraseTyped takes the line a person just typed off the screen: the posted
+// message prints a moment later with its heading, and seeing it twice was
+// noise (Randy, 12 December 2026). A line longer than the terminal is wide
+// took several rows; each is cleared.
+func eraseTyped(line string) {
+	fd := int(os.Stdout.Fd())
+	if !term.IsTerminal(fd) {
+		return
+	}
+	rows := 1
+	if w, _, err := term.GetSize(fd); err == nil && w > 0 {
+		if n := len([]rune(line)); n > w {
+			rows = (n + w - 1) / w
+		}
+	}
+	fmt.Print(strings.Repeat("\x1b[1A\x1b[2K", rows) + "\r")
 }
 
 func cmdChat(sv *chat.Service, c chat.Caller, a args) error {
