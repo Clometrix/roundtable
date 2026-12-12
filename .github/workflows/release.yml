@@ -1,0 +1,54 @@
+# Roundtable. Free for personal use. Commercial use needs a paid licence: see COMMERCIAL.md.
+#
+# Publishes a release when VERSION changes on main: tests, the licence
+# check, both Linux builds and SHA256SUMS (scripts/build.sh), then a GitHub
+# release named for the version, which `roundtable upgrade` finds. Runs
+# only when VERSION changes, so other pushes cost no Actions minutes.
+name: Release
+
+on:
+  push:
+    branches: [main]
+    paths: [VERSION]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Read the version
+        id: v
+        run: |
+          v=$(tr -d ' \n\r' < VERSION)
+          echo "$v" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || { echo "VERSION must be x.y.z, not '$v'"; exit 1; }
+          echo "v=$v" >> "$GITHUB_OUTPUT"
+          if gh release view "v$v" >/dev/null 2>&1; then echo "exists=yes" >> "$GITHUB_OUTPUT"; else echo "exists=no" >> "$GITHUB_OUTPUT"; fi
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+      - name: Build (tests, licence check, both programs)
+        if: steps.v.outputs.exists == 'no'
+        run: scripts/build.sh "${{ steps.v.outputs.v }}"
+
+      - name: Publish the release
+        if: steps.v.outputs.exists == 'no'
+        run: |
+          v="${{ steps.v.outputs.v }}"
+          gh release create "v$v" "dist/roundtable-$v-linux.tar.gz" "dist/roundtable-$v/SHA256SUMS" \
+            --target "$GITHUB_SHA" --title "Roundtable $v" \
+            --notes "Free for personal use. Commercial use needs a paid licence: see COMMERCIAL.md. Upgrade a server with: roundtable upgrade"
+        env:
+          GH_TOKEN: ${{ github.token }}

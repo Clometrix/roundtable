@@ -25,9 +25,11 @@ import (
 	"time"
 )
 
-// PublicKey is the licence server's public key, base64. Release builds carry
-// production's; a test build is given another with -ldflags.
-var PublicKey = ""
+// PublicKey is the licence server's public key, base64: production's, from
+// https://www.clometrix.com/api/roundtable/v1/public-key (12 December 2026).
+// It can check a key, never make one. A test build is given another with
+// ROUNDTABLE_LICENCE_PUBKEY (TestBuild only).
+var PublicKey = "gXUh8e1ofAFqpvbQw5I1X26MF2jxgN2JzumV7vIhCS0="
 
 // Server is the licence server's address.
 var Server = "https://www.clometrix.com"
