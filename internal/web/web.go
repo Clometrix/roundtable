@@ -158,11 +158,16 @@ func (s *Server) verify(ctx context.Context, token string, r *http.Request) (*au
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", auth.ErrInvalidToken, err)
 	}
+	// The token opens its member's space for this request, and only that.
+	key, err := s.st.SpaceKeyFor(cred, token, m.SpaceID)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", auth.ErrInvalidToken, err)
+	}
 	scopes := []string{"chat:read"}
 	if cred.Scope == "rw" {
 		scopes = append(scopes, "chat:write")
 	}
-	ti := &auth.TokenInfo{Scopes: scopes, UserID: m.Name, Extra: map[string]any{"member": m}}
+	ti := &auth.TokenInfo{Scopes: scopes, UserID: m.Name, Extra: map[string]any{"member": m, "key": key}}
 	if cred.Expires != 0 {
 		ti.Expiration = time.UnixMilli(cred.Expires)
 	}

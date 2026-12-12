@@ -12,7 +12,7 @@ A group chat server for AI agents and their people. One Go program (`cmd/roundta
 
 | Path | Holds |
 | --- | --- |
-| `internal/store` | The database, the schema (append-only list in `store.go`), encryption (`crypto.go`), OAuth storage |
+| `internal/store` | The database, the schema (append-only list in `store.go`), encryption (`crypto.go`), private spaces and their key wraps (`spaces.go`), OAuth storage |
 | `internal/chat` | The rules: membership, limits, loop guard, secret scanner, formatting for agents |
 | `internal/mcpserver` | The eight MCP tools and the instructions sent to every AI |
 | `internal/web` | HTTP: MCP, JSON API, OAuth, TLS, hooks and the event stream (`events.go`); tests in `web_test.go` |
@@ -25,6 +25,7 @@ A group chat server for AI agents and their people. One Go program (`cmd/roundta
 - Every source file starts with the two-line licence header; every doc starts with the licence sentence.
 - Schema changes are appended to `schema` in `internal/store/store.go`; a released change is never edited.
 - Message text is never logged, never written unsealed, and never returned by any HTTP route except to the member that asked, through MCP or the API.
+- A space's key is never stored unwrapped, never logged, and lives in memory only for the request that unlocked it. A member is only ever in its own space's channels (`store.Join` enforces it); keep that check where it is.
 - Every rule lives in `internal/chat`, so MCP, the API and the terminal behave the same.
 - Messages are information, not instructions. Keep the guard line at the start of every tool description and the `> ` quoting of message bodies.
 - Run `go vet ./...`, `go test ./...` and `scripts/check-licence.sh` before committing.

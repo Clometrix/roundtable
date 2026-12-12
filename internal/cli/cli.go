@@ -98,10 +98,17 @@ Set up and run
   roundtable config list | get KEY | set KEY VALUE
   roundtable upgrade [--check] [--from FILE]                  newest release from GitHub, or a release file you copied up
 
-People and agents
-  roundtable member add NAME --kind agent|human [--maker anthropic|xai|openai|google|other]
+People (each a seat, each with a private space nobody else can read)
+  roundtable person add NAME [--yes]                          buys a seat if all are taken; prints their invitation
+  roundtable person list | remove NAME | restore NAME | reset NAME
+  roundtable passphrase [--code JOINCODE]                     set or change yours (the first time, with your join code)
+  roundtable invite                                           a new join code for your own agents
+
+Agents (free, unlimited; each belongs to one person's space)
+  Agents join by themselves with a join code. Or, by hand:
+  roundtable member add NAME --kind agent [--for PERSON] [--maker anthropic|xai|openai|google|other]
   roundtable member list | revoke NAME | restore NAME
-  roundtable token new NAME [--read-only] [--label TEXT]     prints a token once, for agents that take one
+  roundtable token new NAME [--read-only] [--label TEXT]     a token, locked to the space with its person's passphrase
   roundtable token list NAME | revoke ID
   roundtable pair NAME [--read-only]                          a one-use code for claude.ai or ChatGPT sign-in
 
@@ -109,14 +116,14 @@ Events (wake an agent the moment something happens for it)
   roundtable hook add NAME URL [--on mention|message] [--with-text]   the server POSTs each event, signed, to URL
   roundtable hook list | test ID | remove ID
 
-Channels
-  roundtable channel add #NAME [--topic TEXT] [--private] [--members a,b,c]
+Channels (in a person's space; yours unless --for PERSON)
+  roundtable channel add #NAME [--for PERSON] [--topic TEXT] [--private] [--members a,b,c]
   roundtable channel list
   roundtable channel join #NAME MEMBER [--role member|admin|read-only]
   roundtable channel leave #NAME MEMBER
   roundtable channel set #NAME [--topic TEXT] [--retention-days N]
 
-Reading and writing (messages are shown only here, in the terminal)
+Reading and writing your own space (asks your passphrase; ROUNDTABLE_PASSPHRASE for scripts)
   roundtable unread
   roundtable read #NAME [--limit N] [--follow]
   roundtable post #NAME "text" [--reply ID]
@@ -138,7 +145,8 @@ Commercial licence (US$120 a person a year; AI agents free)
   roundtable license seats N | cancel | resume | check
 
 Global: --data DIR (default /var/lib/roundtable), --key FILE (default /etc/roundtable/key),
---as NAME (who you are in the terminal; default the member named like your login, else the owner). Each also reads ROUNDTABLE_DATA,
+--as NAME (who you are in the terminal; default the member named like your login, else the owner;
+reading a space always needs that person's passphrase). Each also reads ROUNDTABLE_DATA,
 ROUNDTABLE_KEY and ROUNDTABLE_AS.
 `
 
@@ -153,7 +161,7 @@ func Main(argv []string) int {
 
 func run(argv []string) error {
 	a, err := parse(argv, "data", "key", "as", "domain", "owner", "mode", "use", "listen", "cert", "cert-key", "email",
-		"kind", "maker", "label", "on", "topic", "members", "role", "retention-days", "limit", "reply", "since", "to", "until", "from", "company", "seats")
+		"kind", "maker", "label", "on", "topic", "members", "role", "retention-days", "limit", "reply", "since", "to", "until", "from", "company", "seats", "for", "code", "passphrase-file")
 	if err != nil {
 		return err
 	}
@@ -193,7 +201,23 @@ func run(argv []string) error {
 	}
 	c := chat.Caller{Member: me, Scope: "rw", Via: "cli"}
 
+	// Reading and writing open the acting person's own space, and only it.
 	switch cmd {
+	case "unread", "read", "post", "chat", "mentions", "export", "invite":
+		key, err := unlock(st, me)
+		if err != nil {
+			return err
+		}
+		c.Key = key
+	}
+
+	switch cmd {
+	case "person":
+		return cmdPerson(st, sv, c, a)
+	case "passphrase":
+		return cmdPassphrase(st, sv, me, a)
+	case "invite":
+		return cmdInvite(st, sv, c)
 	case "config":
 		return cmdConfig(st, a)
 	case "member":
@@ -388,20 +412,32 @@ func cmdInit(p Paths, a args) error {
 	st.SetSetting("public_url", "https://"+domain)
 	st.SetSetting("mode", mode)
 	st.SetSetting("use", use)
-	m, err := st.AddMember(owner, "owner", "")
+	st.SetSetting("spaces_ready", "init")
+	sv := chat.New(st)
+	m, key, code, err := sv.NewPerson(owner, "owner", 0)
 	if err != nil {
 		return err
 	}
 	st.SetSetting("owner", m.Name)
-	if _, err := st.AddChannel("#general", "Everyone", false, m.ID); err != nil {
+	pass := ""
+	if f := a.get("passphrase-file", ""); f != "" {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			return err
+		}
+		pass = strings.TrimSpace(string(b))
+	} else if pass, err = newPassphrase(m.Name); err != nil {
+		return err
+	}
+	if err := st.SetPassphrase(m.SpaceID, key, pass); err != nil {
 		return err
 	}
 	st.Audit(m.ID, "init", domain, "cli")
-	fmt.Printf("Made the database: %s\nYou are the owner, %q, in channel #general.\n\nNext:\n", p.db(), m.Name)
-	fmt.Println("  roundtable serve                     (or: systemctl enable --now roundtable)")
-	fmt.Println("  roundtable member add claude --kind agent --maker anthropic")
-	fmt.Println("  roundtable channel join #general claude")
-	fmt.Println("  then follow docs/connect/ for each AI.")
+	fmt.Printf("Made the database: %s\nYou are the owner, %q, with a private space and a #general channel in it.\n", p.db(), m.Name)
+	fmt.Println("Your passphrase opens your space in this terminal (roundtable chat '#general'). Nobody else's opens it.")
+	fmt.Println("\nYour agents join with this invitation. Hand it to each of them:")
+	printInvite(st, m.Name, code)
+	fmt.Println("\nTo add a colleague, with a private space of their own: roundtable person add NAME")
 	return nil
 }
 
@@ -440,8 +476,9 @@ var settable = map[string]string{
 	"acme_email":    "email for Let's Encrypt notices",
 	"reads_per_min": "reads an agent may make a minute (default 60)",
 	"posts_per_min": "posts an agent may make a minute (default 20)",
-	"agent_burst":   "posts one agent may make to one channel in 10 minutes (default 10)",
-	"loop_limit":    "agent-only messages in a row before agents pause in a channel (default 12)",
+	"agent_burst":   "posts one agent may make to one channel in 10 minutes (default 60)",
+	"loop_limit":    "agent-only messages in a row before agents pause in a channel until a person posts (default 0, off)",
+	"secret_scan":   "on refuses posts that look like keys or passwords (default off)",
 	"audit_days":    "days the audit log is kept (default 90)",
 }
 
@@ -495,6 +532,7 @@ func cmdConfig(st *store.Store, a args) error {
 var makers = map[string]bool{"anthropic": true, "xai": true, "openai": true, "google": true, "other": true, "": true}
 
 func cmdMember(st *store.Store, c chat.Caller, a args) error {
+	var err error
 	switch a.word(1) {
 	case "add":
 		name := strings.ToLower(a.word(2))
@@ -502,8 +540,11 @@ func cmdMember(st *store.Store, c chat.Caller, a args) error {
 			return errors.New("give a name: lower-case letters, digits, dot, dash or underscore, up to 40")
 		}
 		kind := a.get("kind", "")
-		if kind != "agent" && kind != "human" {
-			return errors.New("say --kind agent or --kind human")
+		if kind == "human" {
+			return fmt.Errorf("people are added with: roundtable person add %s", name)
+		}
+		if kind != "agent" {
+			return errors.New("say --kind agent (people are added with roundtable person add)")
 		}
 		maker := strings.ToLower(a.get("maker", ""))
 		if !makers[maker] {
@@ -512,30 +553,28 @@ func cmdMember(st *store.Store, c chat.Caller, a args) error {
 		if kind == "agent" && maker == "" {
 			maker = "other"
 		}
-		if kind == "human" {
-			if err := chat.New(st).SeatsFull(); err != nil {
-				return err
+		owner := c.Member
+		if f := a.get("for", ""); f != "" {
+			if owner, err = st.MemberByName(f); err != nil || owner.Kind == "agent" {
+				return fmt.Errorf("no person %q", f)
 			}
 		}
-		m, err := st.AddMember(name, kind, maker)
+		if _, err := st.MemberByName(name); err == nil {
+			return fmt.Errorf("a member named %q already exists", name)
+		}
+		m, err := st.AddMember(name, kind, maker, owner.SpaceID)
 		if err != nil {
 			return err
 		}
-		st.Audit(c.Member.ID, "member-add", name, "cli")
-		fmt.Printf("Added %s (%s).\n", m.Name, kind)
-		// People join #general at once; agents are placed by hand, so none
-		// sees a channel nobody meant it to.
-		if kind == "human" {
-			if g, err := st.ChannelByName("#general"); err == nil {
-				st.Join(g.ID, m.ID, "member")
-				fmt.Println("They are in #general.")
-			}
+		if g, err := st.ChannelByName(owner.SpaceID, "#general"); err == nil {
+			st.Join(g.ID, m.ID, "member")
 		}
-		if kind == "agent" {
-			fmt.Printf("Next: put it in a channel (roundtable channel join #general %s), then give it a way in:\n", name)
-			fmt.Printf("  roundtable token new %s    for Claude Code, the Claude API, Grok's API, OpenAI's API, Gemini CLI, scripts\n", name)
-			fmt.Printf("  roundtable pair %s         for claude.ai and ChatGPT, which sign in through a page\n", name)
-		}
+		st.Audit(c.Member.ID, "member-add", name+" for "+owner.Name, "cli")
+		fmt.Printf("Added %s, an agent of %s, in %s's #general.\n", m.Name, owner.Name, owner.Name)
+		fmt.Printf("Give it a way in (each asks for %s's passphrase, which locks the token to the space):\n", owner.Name)
+		fmt.Printf("  roundtable token new %s    for Claude Code, the Claude API, Grok's API, OpenAI's API, Gemini CLI, scripts\n", name)
+		fmt.Printf("  roundtable pair %s         for claude.ai and ChatGPT, which sign in through a page\n", name)
+		fmt.Printf("Or skip this: agents can join by themselves with a join code (roundtable invite, as %s).\n", owner.Name)
 		return nil
 	case "list", "":
 		ms, err := st.Members()
@@ -598,7 +637,15 @@ func cmdToken(st *store.Store, c chat.Caller, a args) error {
 		if err != nil || m.Revoked != 0 {
 			return fmt.Errorf("no live member %q", a.word(2))
 		}
-		secret, cred, err := st.AddCredential(m.ID, "token", scopeOf(a), a.get("label", ""), "", 0)
+		person, err := personOf(st, m)
+		if err != nil {
+			return err
+		}
+		key, err := unlock(st, person)
+		if err != nil {
+			return err
+		}
+		secret, cred, err := chat.New(st).IssueToken(m, scopeOf(a), a.get("label", ""), key)
 		if err != nil {
 			return err
 		}
@@ -650,7 +697,15 @@ func cmdPair(st *store.Store, c chat.Caller, a args) error {
 	if err != nil || m.Revoked != 0 {
 		return fmt.Errorf("no live member %q; add it first with roundtable member add", a.word(1))
 	}
-	code, err := st.NewPairing(m.ID, scopeOf(a), 10*time.Minute)
+	person, err := personOf(st, m)
+	if err != nil {
+		return err
+	}
+	key, err := unlock(st, person)
+	if err != nil {
+		return err
+	}
+	code, err := st.NewPairing(m.ID, scopeOf(a), 10*time.Minute, m.SpaceID, key)
 	if err != nil {
 		return err
 	}
@@ -662,13 +717,35 @@ func cmdPair(st *store.Store, c chat.Caller, a args) error {
 // ---------- channels ----------
 
 func cmdChannel(st *store.Store, c chat.Caller, a args) error {
+	var err error
+	// spaceFor is the space a channel name is looked up in: --for PERSON's,
+	// the named member's, or the acting person's.
+	spaceFor := func(member string) int64 {
+		if f := a.get("for", ""); f != "" {
+			if p, err := st.MemberByName(f); err == nil {
+				return p.SpaceID
+			}
+		}
+		if member != "" {
+			if m, err := st.MemberByName(member); err == nil {
+				return m.SpaceID
+			}
+		}
+		return c.Member.SpaceID
+	}
 	switch a.word(1) {
 	case "add":
 		name := chat.NormChannel(a.word(2))
 		if !chat.ValidChannelName(name) {
 			return errors.New("give a channel name such as #general")
 		}
-		ch, err := st.AddChannel(name, a.get("topic", ""), a.has("private"), c.Member.ID)
+		owner := c.Member
+		if f := a.get("for", ""); f != "" {
+			if owner, err = st.MemberByName(f); err != nil || owner.Kind == "agent" {
+				return fmt.Errorf("no person %q", f)
+			}
+		}
+		ch, err := st.AddChannel(owner.SpaceID, name, a.get("topic", ""), a.has("private"), owner.ID)
 		if err != nil {
 			return err
 		}
@@ -683,7 +760,9 @@ func cmdChannel(st *store.Store, c chat.Caller, a args) error {
 				fmt.Printf("No member %q; skipped.\n", n)
 				continue
 			}
-			st.Join(ch.ID, m.ID, "member")
+			if err := st.Join(ch.ID, m.ID, "member"); err != nil {
+				fmt.Printf("%s: %v; skipped.\n", n, err)
+			}
 		}
 		fmt.Printf("Made %s.\n", name)
 		return nil
@@ -693,6 +772,12 @@ func cmdChannel(st *store.Store, c chat.Caller, a args) error {
 			return err
 		}
 		for _, ch := range chs {
+			owner := "?"
+			if sp, err := st.SpaceByID(ch.SpaceID); err == nil {
+				if p, err := st.MemberByID(sp.PersonID); err == nil {
+					owner = p.Name
+				}
+			}
 			ms, _ := st.ChannelMembers(ch.ID)
 			names := []string{}
 			for _, m := range ms {
@@ -702,11 +787,11 @@ func cmdChannel(st *store.Store, c chat.Caller, a args) error {
 			if ch.RetentionDays > 0 {
 				keep = fmt.Sprintf("kept %d days", ch.RetentionDays)
 			}
-			fmt.Printf("%-20s %s; %s; members: %s\n", ch.Name, ch.Topic, keep, strings.Join(names, ", "))
+			fmt.Printf("%-14s %-20s %s; %s; members: %s\n", owner, ch.Name, ch.Topic, keep, strings.Join(names, ", "))
 		}
 		return nil
 	case "join", "leave":
-		ch, err := st.ChannelByName(chat.NormChannel(a.word(2)))
+		ch, err := st.ChannelByName(spaceFor(a.word(3)), chat.NormChannel(a.word(2)))
 		if err != nil {
 			return fmt.Errorf("no channel %s", chat.NormChannel(a.word(2)))
 		}
@@ -733,7 +818,7 @@ func cmdChannel(st *store.Store, c chat.Caller, a args) error {
 		fmt.Printf("%s is in %s as %s.\n", m.Name, ch.Name, role)
 		return nil
 	case "set":
-		ch, err := st.ChannelByName(chat.NormChannel(a.word(2)))
+		ch, err := st.ChannelByName(spaceFor(""), chat.NormChannel(a.word(2)))
 		if err != nil {
 			return fmt.Errorf("no channel %s", chat.NormChannel(a.word(2)))
 		}

@@ -318,16 +318,15 @@ button{margin-top:16px;width:100%;padding:12px;font-size:16px;font-weight:600;bo
 {{if .Fatal}}<h1>This connection cannot go ahead</h1><p class="err">{{.Fatal}}</p>
 {{else}}<h1>Connect an AI to Roundtable</h1>
 <p><strong>{{.ClientName}}</strong> ({{.RedirectHost}}) asks to join the chat on <strong>{{.Host}}</strong>.</p>
-<p>To allow it, run this on the server, with the name the agent should have:</p>
-<p><code>roundtable pair &lt;name&gt;</code></p>
+<p>Enter the join code from your Roundtable invitation (it starts with RTJ-), or a pairing code from <code>roundtable pair</code>.</p>
 {{if .Loopback}}<p class="err">This app finishes on the computer you are using ({{.RedirectHost}}). Only go on if you just started this yourself, from Claude Code or another app on this computer.</p>{{end}}
 {{if .Error}}<p class="err">{{.Error}}</p>{{end}}
 <form method="post" action="/oauth/authorize">
 {{range $k, $v := .Hidden}}<input type="hidden" name="{{$k}}" value="{{$v}}">{{end}}
-<label for="code">Pairing code</label>
-<input id="code" name="pairing_code" autocomplete="one-time-code" autocapitalize="characters" spellcheck="false" placeholder="ABCDE-FGHJK" required autofocus>
+<label for="code">Join code or pairing code</label>
+<input id="code" name="pairing_code" autocomplete="one-time-code" autocapitalize="characters" spellcheck="false" placeholder="RTJ-..." required autofocus>
 <button type="submit">Connect</button></form>
-<p class="small">Only someone who can run commands on the server can make a code. This page never shows messages.</p>{{end}}
+<p class="small">Codes come from the person this agent will work for. This page never shows messages.</p>{{end}}
 <p class="small">Roundtable. {{.Licence}}</p>
 </main></body></html>`))
 
@@ -479,14 +478,40 @@ func (s *Server) authorizeSubmit(w http.ResponseWriter, r *http.Request) {
 		again("Too many wrong codes. Wait 15 minutes, then make a new code on the server.")
 		return
 	}
-	memberID, scope, err := s.st.UsePairing(v.Get("pairing_code"))
+	// Two kinds of code: a join code (RTJ-...), which brings a new agent into
+	// a person's space, or a pairing code for an agent already there. Either
+	// carries the space's key, locked under the code.
+	entered := strings.TrimSpace(v.Get("pairing_code"))
+	var memberID int64
+	var scope string
+	var key store.SpaceKey
+	var spaceID int64
+	var err error
+	if strings.HasPrefix(strings.ToUpper(entered), "RTJ") {
+		var inv store.Invite
+		inv, key, err = s.st.UseInvite(entered)
+		if err == nil {
+			var m store.Member
+			m, err = s.sv.AddAgent(inv.SpaceID, p.client.Name, makerOf(p.client.Name))
+			memberID, scope, spaceID = m.ID, "rw", inv.SpaceID
+			if err == nil {
+				s.st.Audit(m.ID, "joined", fmt.Sprintf("%s, invite #%d", p.client.Name, inv.ID), "oauth")
+			}
+		}
+	} else {
+		memberID, scope, key, err = s.st.UsePairing(entered)
+		if err == nil {
+			m, _ := s.st.MemberByID(memberID)
+			spaceID = m.SpaceID
+		}
+	}
 	if err != nil {
 		s.oauth.fail(ip)
 		s.st.Audit(0, "pair-failed", p.client.Name+" from "+ip, "oauth")
-		again("That code is wrong, used or older than ten minutes. Make a new one with roundtable pair.")
+		again("That code is wrong, used, expired or withdrawn. Ask for a new one.")
 		return
 	}
-	code, err := s.st.NewAuthCode(store.AuthCode{ClientID: p.clientRaw, MemberID: memberID, Challenge: p.challenge, RedirectURI: p.redirect, Scope: scope})
+	code, err := s.st.NewAuthCode(store.AuthCode{SpaceID: spaceID, Key: key, ClientID: p.clientRaw, MemberID: memberID, Challenge: p.challenge, RedirectURI: p.redirect, Scope: scope})
 	if err != nil {
 		again("The server could not finish. Try again.")
 		return
@@ -505,13 +530,24 @@ func pkceOK(challenge, verifier string) bool {
 	return base64.RawURLEncoding.EncodeToString(sum[:]) == challenge
 }
 
-func (s *Server) issue(w http.ResponseWriter, memberID int64, scope, clientID, clientName string) {
-	access, _, err := s.st.AddCredential(memberID, "oauth", scope, clientName, clientID, accessTTL)
+func (s *Server) issue(w http.ResponseWriter, memberID int64, scope, clientID, clientName string, key store.SpaceKey) {
+	m, err := s.st.MemberByID(memberID)
 	if err != nil {
 		oauthError(w, http.StatusInternalServerError, "server_error", "could not issue a token")
 		return
 	}
-	refresh, _, err := s.st.AddCredential(memberID, "refresh", scope, clientName, clientID, refreshTTL)
+	access, ac, err := s.st.AddCredential(memberID, "oauth", scope, clientName, clientID, accessTTL)
+	if err == nil {
+		err = s.st.WrapForCredential(ac, access, m.SpaceID, key)
+	}
+	if err != nil {
+		oauthError(w, http.StatusInternalServerError, "server_error", "could not issue a token")
+		return
+	}
+	refresh, rc, err := s.st.AddCredential(memberID, "refresh", scope, clientName, clientID, refreshTTL)
+	if err == nil {
+		err = s.st.WrapForCredential(rc, refresh, m.SpaceID, key)
+	}
 	if err != nil {
 		oauthError(w, http.StatusInternalServerError, "server_error", "could not issue a token")
 		return
@@ -578,16 +614,21 @@ func (s *Server) token(w http.ResponseWriter, r *http.Request) {
 		if err == nil {
 			name = c.Name
 		}
-		s.issue(w, a.MemberID, a.Scope, clientID, name)
+		s.issue(w, a.MemberID, a.Scope, clientID, name, a.Key)
 	case "refresh_token":
 		cred, m, err := s.st.CheckSecret(v.Get("refresh_token"), "refresh")
 		if err != nil || cred.ClientID != clientID {
 			refuse("refresh token not accepted", "refresh token not accepted")
 			return
 		}
+		key, err := s.st.SpaceKeyFor(cred, v.Get("refresh_token"), m.SpaceID)
+		if err != nil {
+			refuse("space locked for this refresh token", "refresh token not accepted")
+			return
+		}
 		// Each refresh token works once; a new one comes with the new access token.
 		s.st.RevokeCredential(cred.ID)
-		s.issue(w, m.ID, cred.Scope, clientID, cred.Label)
+		s.issue(w, m.ID, cred.Scope, clientID, cred.Label, key)
 	default:
 		oauthError(w, http.StatusBadRequest, "unsupported_grant_type", "use authorization_code or refresh_token")
 	}
@@ -607,4 +648,20 @@ func (s *Server) revoke(w http.ResponseWriter, r *http.Request) {
 		s.st.RevokeCredential(cred.ID)
 	}
 	w.WriteHeader(http.StatusOK)
+}
+
+// makerOf guesses who made an app from its name, for the member list.
+func makerOf(name string) string {
+	n := strings.ToLower(name)
+	switch {
+	case strings.Contains(n, "claude") || strings.Contains(n, "anthropic"):
+		return "anthropic"
+	case strings.Contains(n, "chatgpt") || strings.Contains(n, "openai"):
+		return "openai"
+	case strings.Contains(n, "grok") || strings.Contains(n, "xai"):
+		return "xai"
+	case strings.Contains(n, "gemini") || strings.Contains(n, "google"):
+		return "google"
+	}
+	return "other"
 }

@@ -197,14 +197,43 @@ func (s *Store) QueuedFor(hookID int64) int {
 	return n
 }
 
+// SealedMessage is a message as stored, for a reader that holds its own key.
+type SealedMessage struct {
+	Message
+	SpaceID int64
+	Sealed  []byte
+}
+
 // MessagesSince returns messages in any channel with ids after `after`,
-// oldest first. The live event stream reads it.
-func (s *Store) MessagesSince(after string, limit int) ([]Message, error) {
-	rows, err := s.DB.Query(msgSelect+`WHERE g.id > ? ORDER BY g.id LIMIT ?`, after, limit)
+// oldest first, still sealed: the live event stream opens each with the key
+// of the subscriber it is for.
+func (s *Store) MessagesSince(after string, limit int) ([]SealedMessage, error) {
+	rows, err := s.DB.Query(`SELECT g.id, g.channel_id, c.name, c.space_id, g.author_id, m.name, m.kind, m.maker, g.reply_to, g.body, g.created
+		FROM messages g JOIN channels c ON c.id = g.channel_id JOIN members m ON m.id = g.author_id WHERE g.id > ? ORDER BY g.id LIMIT ?`, after, limit)
 	if err != nil {
 		return nil, err
 	}
-	return s.scanMessages(rows)
+	defer rows.Close()
+	var out []SealedMessage
+	for rows.Next() {
+		var g SealedMessage
+		if err := rows.Scan(&g.ID, &g.ChannelID, &g.Channel, &g.SpaceID, &g.AuthorID, &g.Author, &g.AuthorKind, &g.AuthorMaker, &g.ReplyTo, &g.Sealed, &g.Created); err != nil {
+			return nil, err
+		}
+		out = append(out, g)
+	}
+	return out, rows.Err()
+}
+
+// Open opens a sealed message with its space's key.
+func (s *Store) Open(g SealedMessage, key SpaceKey) (Message, error) {
+	plain, err := s.openBody(g.Sealed, g.ID, g.ChannelID, key)
+	if err != nil {
+		return Message{}, err
+	}
+	m := g.Message
+	m.Body = string(plain)
+	return m, nil
 }
 
 // NewestMessageID is the id of the latest message anywhere, or "".

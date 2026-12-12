@@ -101,8 +101,9 @@ func newService(t *testing.T) *Service {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { st.Close() })
-	st.AddMember("randy", "owner", "")
-	return New(st)
+	sv := New(st)
+	sv.NewPerson("randy", "owner", 0)
+	return sv
 }
 
 func TestLicence(t *testing.T) {
@@ -157,11 +158,11 @@ func TestLicence(t *testing.T) {
 	if err := sv.SeatsFull(); err != nil {
 		t.Fatal(err)
 	}
-	sv.S.AddMember("alice", "human", "")
+	sv.NewPerson("alice", "human", 0)
 	if err := sv.SeatsFull(); err == nil || !strings.Contains(err.Error(), "roundtable license seats 3") {
 		t.Fatalf("third person not refused: %v", err)
 	}
-	sv.S.AddMember("bot", "agent", "anthropic")
+	sv.S.AddMember("bot", "agent", "anthropic", 1)
 	if sv.S.CountPeople() != 2 {
 		t.Fatal("an agent was counted as a person")
 	}

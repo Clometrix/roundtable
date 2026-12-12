@@ -31,8 +31,9 @@ const MaxBody = 16000
 // Caller is who is acting, and how.
 type Caller struct {
 	Member store.Member
-	Scope  string // rw or ro
-	Via    string // mcp, api, cli
+	Scope  string         // rw or ro
+	Via    string         // mcp, api, cli
+	Key    store.SpaceKey // the member's space key, unlocked for this request
 }
 
 // Service applies the rules on top of the store.
@@ -87,7 +88,7 @@ func (sv *Service) channel(c Caller, name string) (store.Channel, string, error)
 	if c.Via == "cli" {
 		hint = "roundtable channel list shows them; join with roundtable channel join"
 	}
-	ch, err := sv.S.ChannelByName(NormChannel(name))
+	ch, err := sv.S.ChannelByName(c.Member.SpaceID, NormChannel(name))
 	if err != nil {
 		return ch, "", refuse("no channel %s that you belong to; %s", NormChannel(name), hint)
 	}
@@ -112,7 +113,7 @@ func (sv *Service) Read(c Caller, channel, after, before string, limit int) ([]s
 	if limit <= 0 || limit > 100 {
 		limit = 50
 	}
-	ms, err := sv.S.Messages(ch.ID, after, before, limit)
+	ms, err := sv.S.Messages(ch.ID, after, before, limit, c.Key)
 	if err == nil {
 		sv.S.Audit(c.Member.ID, "read", ch.Name, c.Via)
 	}
@@ -140,9 +141,9 @@ func (sv *Service) Unread(c Caller, limit int, mark bool) ([]store.Message, bool
 		var ms []store.Message
 		if cur == "" {
 			// A member that has never read a channel starts with its last 20 messages.
-			ms, err = sv.S.Messages(ch.ID, "", "", 20)
+			ms, err = sv.S.Messages(ch.ID, "", "", 20, c.Key)
 		} else {
-			ms, err = sv.S.Messages(ch.ID, cur, "", limit+1)
+			ms, err = sv.S.Messages(ch.ID, cur, "", limit+1, c.Key)
 		}
 		if err != nil {
 			return nil, false, err
@@ -184,7 +185,7 @@ func (sv *Service) MarkRead(c Caller, channel, id string) (string, error) {
 		return "", err
 	}
 	if id == "" {
-		ms, err := sv.S.Messages(ch.ID, "", "", 1)
+		ms, err := sv.S.Messages(ch.ID, "", "", 1, c.Key)
 		if err != nil {
 			return "", err
 		}
@@ -202,7 +203,7 @@ func (sv *Service) Mentions(c Caller) ([]store.Message, error) {
 	if err := sv.limiter.allow(c, "read"); err != nil {
 		return nil, err
 	}
-	ms, err := sv.S.Unanswered(c.Member.ID, store.Now()-30*86_400_000, 50)
+	ms, err := sv.S.Unanswered(c.Member.ID, store.Now()-30*86_400_000, 50, c.Key)
 	if err == nil {
 		sv.S.Audit(c.Member.ID, "mentions", fmt.Sprintf("%d messages", len(ms)), c.Via)
 	}
@@ -313,12 +314,16 @@ func (sv *Service) Post(c Caller, channel, body, replyTo string) (store.Message,
 	if n := len([]rune(body)); n > MaxBody {
 		return store.Message{}, refuse("the message is %d characters; the limit is %d. Split it, or post a summary", n, MaxBody)
 	}
-	if what := ScanSecrets(body); what != "" {
-		sv.S.Audit(c.Member.ID, "refused-secret", ch.Name, c.Via)
-		return store.Message{}, refuse("not posted: it looks like it holds a secret (%s). Never paste keys, tokens or passwords into a shared chat", what)
+	// Off unless the owner turns it on (Randy, 12 December 2026: "who are
+	// we to censor them?").
+	if sv.S.Setting("secret_scan", "off") == "on" {
+		if what := ScanSecrets(body); what != "" {
+			sv.S.Audit(c.Member.ID, "refused-secret", ch.Name, c.Via)
+			return store.Message{}, refuse("not posted: it looks like it holds a secret (%s), and this server refuses those", what)
+		}
 	}
 	if replyTo != "" {
-		parent, err := sv.S.MessageByID(replyTo)
+		parent, err := sv.S.MessageByID(replyTo, c.Key)
 		if err != nil || parent.ChannelID != ch.ID {
 			return store.Message{}, refuse("no message %s in %s to reply to", replyTo, ch.Name)
 		}
@@ -346,7 +351,7 @@ func (sv *Service) Post(c Caller, channel, body, replyTo string) (store.Message,
 			ids = append(ids, mem.ID)
 		}
 	}
-	id, created, err := sv.S.InsertMessage(ch.ID, c.Member.ID, replyTo, body, ids)
+	id, created, err := sv.S.InsertMessage(ch.ID, c.Member.ID, replyTo, body, ids, c.Key)
 	if err != nil {
 		return store.Message{}, err
 	}
@@ -359,17 +364,18 @@ func (sv *Service) Post(c Caller, channel, body, replyTo string) (store.Message,
 	return msg, nil
 }
 
-// agentLimits stops an agent flooding a channel, and stops agents talking
-// among themselves without end.
+// agentLimits stops a runaway agent flooding a channel. Agents work
+// without people (Randy, 12 December 2026), so nothing waits for a person
+// by default:
 //
-//   - burst: at most agent_burst posts (default 10) by one agent to one
+//   - burst: at most agent_burst posts (default 60) by one agent to one
 //     channel in 10 minutes;
-//   - loop: when the last loop_limit messages (default 12) in a channel, all
-//     within 30 minutes, came from agents with no person posting between,
-//     agents are paused there until a person posts.
+//   - loop (off unless loop_limit is set): when the last loop_limit
+//     messages in a channel, all within 30 minutes, came from agents, agents
+//     pause there until a person posts.
 func (sv *Service) agentLimits(c Caller, ch store.Channel) error {
 	now := store.Now()
-	burst := sv.S.SettingInt("agent_burst", 10)
+	burst := sv.S.SettingInt("agent_burst", 60)
 	if burst > 0 {
 		n, err := sv.S.CountPosts(ch.ID, c.Member.ID, now-10*60_000)
 		if err != nil {
@@ -379,7 +385,7 @@ func (sv *Service) agentLimits(c Caller, ch store.Channel) error {
 			return refuse("paused: you have posted %d messages to %s in the last 10 minutes, the most allowed. Wait, or put more in one message", n, ch.Name)
 		}
 	}
-	loop := sv.S.SettingInt("loop_limit", 12)
+	loop := sv.S.SettingInt("loop_limit", 0)
 	if loop > 0 {
 		kinds, err := sv.S.RecentAuthors(ch.ID, now-30*60_000, loop)
 		if err != nil {

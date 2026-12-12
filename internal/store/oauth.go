@@ -6,6 +6,7 @@ package store
 import (
 	"crypto/rand"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"strings"
@@ -67,9 +68,10 @@ func NormPairCode(code string) string {
 	return b.String()
 }
 
-// NewPairing makes a one-use pairing code for a member, good for ttl. The
-// code is shown once, on the server, to the person who asked for it.
-func (s *Store) NewPairing(memberID int64, scope string, ttl time.Duration) (string, error) {
+// NewPairing makes a one-use pairing code for a member, good for ttl, and
+// locks the member's space key under it. The code is shown once, to the
+// person (or agent) who asked for it.
+func (s *Store) NewPairing(memberID int64, scope string, ttl time.Duration, spaceID int64, key SpaceKey) (string, error) {
 	raw := make([]byte, 10)
 	if _, err := rand.Read(raw); err != nil {
 		return "", err
@@ -78,32 +80,46 @@ func (s *Store) NewPairing(memberID int64, scope string, ttl time.Duration) (str
 	for i, x := range raw {
 		code[i] = pairAlphabet[int(x)%len(pairAlphabet)]
 	}
-	_, err := s.DB.Exec(`INSERT INTO pairing (hash, member_id, scope, expires) VALUES (?, ?, ?, ?)`, Hash(string(code)), memberID, scope, Now()+ttl.Milliseconds())
-	return string(code[:5]) + "-" + string(code[5:]), err
+	exp := Now() + ttl.Milliseconds()
+	if _, err := s.DB.Exec(`INSERT INTO pairing (hash, member_id, scope, expires) VALUES (?, ?, ?, ?)`, Hash(string(code)), memberID, scope, exp); err != nil {
+		return "", err
+	}
+	salt := make([]byte, 16)
+	rand.Read(salt)
+	if err := s.wrap(spaceID, "pairing", hex.EncodeToString(Hash(string(code))), salt, slowKEK(string(code), salt), key, exp); err != nil {
+		return "", err
+	}
+	return string(code[:5]) + "-" + string(code[5:]), nil
 }
 
-// UsePairing spends a pairing code, returning its member and scope.
-func (s *Store) UsePairing(code string) (int64, string, error) {
-	h := Hash(NormPairCode(code))
-	tx, err := s.DB.Begin()
-	if err != nil {
-		return 0, "", err
-	}
-	defer tx.Rollback()
+// UsePairing spends a pairing code, returning its member, scope and the
+// member's space key.
+func (s *Store) UsePairing(code string) (int64, string, SpaceKey, error) {
+	norm := NormPairCode(code)
+	h := Hash(norm)
 	var member int64
 	var scope string
-	err = tx.QueryRow(`SELECT member_id, scope FROM pairing WHERE hash = ? AND used = 0 AND expires > ?`, h, Now()).Scan(&member, &scope)
+	err := s.DB.QueryRow(`SELECT member_id, scope FROM pairing WHERE hash = ? AND used = 0 AND expires > ?`, h, Now()).Scan(&member, &scope)
 	if err != nil {
-		return 0, "", ErrBadCredential
+		return 0, "", nil, ErrBadCredential
 	}
-	if _, err := tx.Exec(`UPDATE pairing SET used = ? WHERE hash = ?`, Now(), h); err != nil {
-		return 0, "", err
+	res, err := s.DB.Exec(`UPDATE pairing SET used = ? WHERE hash = ? AND used = 0`, Now(), h)
+	if n, _ := res.RowsAffected(); err != nil || n != 1 {
+		return 0, "", nil, ErrBadCredential
 	}
-	return member, scope, tx.Commit()
+	ref := hex.EncodeToString(h)
+	_, key, err := s.unwrap("pairing", ref, norm)
+	s.dropWraps("pairing", ref)
+	if err != nil {
+		return 0, "", nil, ErrBadCredential
+	}
+	return member, scope, key, nil
 }
 
 // AuthCode is a short-lived OAuth authorization code.
 type AuthCode struct {
+	SpaceID     int64
+	Key         SpaceKey // filled by UseAuthCode
 	ClientID    string
 	MemberID    int64
 	Challenge   string
@@ -114,9 +130,15 @@ type AuthCode struct {
 // NewAuthCode stores an authorization code and returns it.
 func (s *Store) NewAuthCode(a AuthCode) (string, error) {
 	code := NewSecret()
-	_, err := s.DB.Exec(`INSERT INTO oauth_codes (hash, client_id, member_id, challenge, redirect_uri, scope, expires) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		Hash(code), a.ClientID, a.MemberID, a.Challenge, a.RedirectURI, a.Scope, Now()+600_000)
-	return code, err
+	exp := Now() + 600_000
+	if _, err := s.DB.Exec(`INSERT INTO oauth_codes (hash, client_id, member_id, challenge, redirect_uri, scope, expires) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		Hash(code), a.ClientID, a.MemberID, a.Challenge, a.RedirectURI, a.Scope, exp); err != nil {
+		return "", err
+	}
+	if err := s.wrap(a.SpaceID, "authcode", hex.EncodeToString(Hash(code)), nil, fastKEK(code), a.Key, exp); err != nil {
+		return "", err
+	}
+	return code, nil
 }
 
 // UseAuthCode spends an authorization code; each works once, within ten
@@ -139,5 +161,14 @@ func (s *Store) UseAuthCode(code string) (AuthCode, error) {
 	if _, err := tx.Exec(`DELETE FROM oauth_codes WHERE hash = ?`, h); err != nil {
 		return a, err
 	}
-	return a, tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return a, err
+	}
+	ref := hex.EncodeToString(h)
+	a.SpaceID, a.Key, err = s.unwrap("authcode", ref, code)
+	s.dropWraps("authcode", ref)
+	if err != nil {
+		return a, ErrBadCredential
+	}
+	return a, nil
 }

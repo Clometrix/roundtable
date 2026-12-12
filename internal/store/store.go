@@ -8,6 +8,7 @@
 package store
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
@@ -174,7 +175,58 @@ var schema = []string{
 		created INTEGER NOT NULL
 	);
 	CREATE INDEX deliveries_due ON deliveries(state, next_at);`,
+	// 3: private spaces (0.4.0). Each person has a space: its channels and
+	// its agents, and its own message key, stored only locked (wrapped) by
+	// what its people and agents hold: a passphrase, an agent's token, a
+	// join code. Channel names are unique within a space, not across the
+	// server, so channels is rebuilt (run with foreign keys off).
+	`CREATE TABLE spaces (
+		id INTEGER PRIMARY KEY,
+		person_id INTEGER NOT NULL UNIQUE REFERENCES members(id),
+		created INTEGER NOT NULL
+	);
+	CREATE TABLE space_wraps (
+		id INTEGER PRIMARY KEY,
+		space_id INTEGER NOT NULL REFERENCES spaces(id),
+		kind TEXT NOT NULL,
+		ref TEXT NOT NULL,
+		salt BLOB,
+		wrapped BLOB NOT NULL,
+		expires INTEGER NOT NULL DEFAULT 0,
+		created INTEGER NOT NULL
+	);
+	CREATE INDEX space_wraps_ref ON space_wraps(kind, ref);
+	CREATE TABLE invites (
+		id INTEGER PRIMARY KEY,
+		space_id INTEGER NOT NULL REFERENCES spaces(id),
+		hash BLOB NOT NULL UNIQUE,
+		expires INTEGER NOT NULL,
+		uses INTEGER NOT NULL DEFAULT 0,
+		revoked INTEGER NOT NULL DEFAULT 0,
+		created INTEGER NOT NULL,
+		created_by INTEGER NOT NULL DEFAULT 0
+	);
+	ALTER TABLE members ADD COLUMN space_id INTEGER NOT NULL DEFAULT 0;
+	CREATE TABLE channels_new (
+		id INTEGER PRIMARY KEY,
+		space_id INTEGER NOT NULL DEFAULT 0,
+		name TEXT NOT NULL,
+		topic TEXT NOT NULL DEFAULT '',
+		private INTEGER NOT NULL DEFAULT 0,
+		retention_days INTEGER NOT NULL DEFAULT 0,
+		created_by INTEGER NOT NULL REFERENCES members(id),
+		created INTEGER NOT NULL,
+		UNIQUE (space_id, name)
+	);
+	INSERT INTO channels_new (id, space_id, name, topic, private, retention_days, created_by, created)
+		SELECT id, 0, name, topic, private, retention_days, created_by, created FROM channels;
+	DROP TABLE channels;
+	ALTER TABLE channels_new RENAME TO channels;`,
 }
+
+// schemaFKOff lists schema changes that rebuild a table, run with foreign
+// keys off so the old table can be dropped.
+var schemaFKOff = map[int]bool{2: true}
 
 // migrate applies any schema change not yet applied.
 func (s *Store) migrate() error {
@@ -190,24 +242,40 @@ func (s *Store) migrate() error {
 	} else if err != nil {
 		return err
 	}
+	ctx := context.Background()
 	for i := v; i < len(schema); i++ {
-		tx, err := s.DB.Begin()
+		// One connection, so the foreign-key pragma applies to the change.
+		conn, err := s.DB.Conn(ctx)
 		if err != nil {
 			return err
 		}
-		if _, err := tx.Exec(schema[i]); err != nil {
-			tx.Rollback()
-			return fmt.Errorf("schema change %d: %w", i+1, err)
+		if schemaFKOff[i] {
+			conn.ExecContext(ctx, `PRAGMA foreign_keys = OFF`)
 		}
-		if _, err := tx.Exec(`UPDATE schema_version SET v = ?`, i+1); err != nil {
-			tx.Rollback()
-			return err
+		err = func() error {
+			tx, err := conn.BeginTx(ctx, nil)
+			if err != nil {
+				return err
+			}
+			if _, err := tx.Exec(schema[i]); err != nil {
+				tx.Rollback()
+				return fmt.Errorf("schema change %d: %w", i+1, err)
+			}
+			if _, err := tx.Exec(`UPDATE schema_version SET v = ?`, i+1); err != nil {
+				tx.Rollback()
+				return err
+			}
+			return tx.Commit()
+		}()
+		if schemaFKOff[i] {
+			conn.ExecContext(ctx, `PRAGMA foreign_keys = ON`)
 		}
-		if err := tx.Commit(); err != nil {
+		conn.Close()
+		if err != nil {
 			return err
 		}
 	}
-	return nil
+	return s.migrateSpaces()
 }
 
 // Now is the time in unix milliseconds. Tests may replace it.
@@ -262,6 +330,7 @@ func (s *Store) Settings() (map[string]string, error) {
 // Member is a person or an agent in the chat.
 type Member struct {
 	ID      int64
+	SpaceID int64 // the person's own space; an agent's person's space
 	Name    string
 	Kind    string // owner, human or agent
 	Maker   string // anthropic, xai, openai, google, other, or empty for people
@@ -272,20 +341,21 @@ type Member struct {
 // IsAgent says whether the member is an AI.
 func (m Member) IsAgent() bool { return m.Kind == "agent" }
 
-const memberCols = `id, name, kind, maker, created, revoked`
+const memberCols = `id, name, kind, maker, created, revoked, space_id`
 
 func scanMember(sc interface{ Scan(...any) error }) (Member, error) {
 	var m Member
-	err := sc.Scan(&m.ID, &m.Name, &m.Kind, &m.Maker, &m.Created, &m.Revoked)
+	err := sc.Scan(&m.ID, &m.Name, &m.Kind, &m.Maker, &m.Created, &m.Revoked, &m.SpaceID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return m, ErrNotFound
 	}
 	return m, err
 }
 
-// AddMember creates a member.
-func (s *Store) AddMember(name, kind, maker string) (Member, error) {
-	res, err := s.DB.Exec(`INSERT INTO members (name, kind, maker, created) VALUES (?, ?, ?, ?)`, name, kind, maker, Now())
+// AddMember creates a member in a space (0 for a person whose own space is
+// made next, with CreateSpace).
+func (s *Store) AddMember(name, kind, maker string, spaceID int64) (Member, error) {
+	res, err := s.DB.Exec(`INSERT INTO members (name, kind, maker, created, space_id) VALUES (?, ?, ?, ?, ?)`, name, kind, maker, Now(), spaceID)
 	if err != nil {
 		if strings.Contains(err.Error(), "UNIQUE") {
 			return Member{}, fmt.Errorf("a member named %q already exists", name)
@@ -482,6 +552,7 @@ func (s *Store) PruneCredentials() error {
 // Channel is a room. A direct message is a private channel of two.
 type Channel struct {
 	ID            int64
+	SpaceID       int64
 	Name          string
 	Topic         string
 	Private       bool
@@ -490,16 +561,16 @@ type Channel struct {
 	Role          string // the asking member's role, when listed for a member
 }
 
-const chanCols = `c.id, c.name, c.topic, c.private, c.retention_days, c.created`
+const chanCols = `c.id, c.space_id, c.name, c.topic, c.private, c.retention_days, c.created`
 
 func scanChannel(sc interface{ Scan(...any) error }, withRole bool) (Channel, error) {
 	var c Channel
 	var priv int
 	var err error
 	if withRole {
-		err = sc.Scan(&c.ID, &c.Name, &c.Topic, &priv, &c.RetentionDays, &c.Created, &c.Role)
+		err = sc.Scan(&c.ID, &c.SpaceID, &c.Name, &c.Topic, &priv, &c.RetentionDays, &c.Created, &c.Role)
 	} else {
-		err = sc.Scan(&c.ID, &c.Name, &c.Topic, &priv, &c.RetentionDays, &c.Created)
+		err = sc.Scan(&c.ID, &c.SpaceID, &c.Name, &c.Topic, &priv, &c.RetentionDays, &c.Created)
 	}
 	if errors.Is(err, sql.ErrNoRows) {
 		return c, ErrNotFound
@@ -508,8 +579,8 @@ func scanChannel(sc interface{ Scan(...any) error }, withRole bool) (Channel, er
 	return c, err
 }
 
-// AddChannel creates a channel; its creator joins it as admin.
-func (s *Store) AddChannel(name, topic string, private bool, createdBy int64) (Channel, error) {
+// AddChannel creates a channel in a space; its creator joins it as admin.
+func (s *Store) AddChannel(spaceID int64, name, topic string, private bool, createdBy int64) (Channel, error) {
 	priv := 0
 	if private {
 		priv = 1
@@ -519,7 +590,7 @@ func (s *Store) AddChannel(name, topic string, private bool, createdBy int64) (C
 		return Channel{}, err
 	}
 	defer tx.Rollback()
-	res, err := tx.Exec(`INSERT INTO channels (name, topic, private, created_by, created) VALUES (?, ?, ?, ?, ?)`, name, topic, priv, createdBy, Now())
+	res, err := tx.Exec(`INSERT INTO channels (space_id, name, topic, private, created_by, created) VALUES (?, ?, ?, ?, ?, ?)`, spaceID, name, topic, priv, createdBy, Now())
 	if err != nil {
 		if strings.Contains(err.Error(), "UNIQUE") {
 			return Channel{}, fmt.Errorf("a channel named %s already exists", name)
@@ -527,8 +598,14 @@ func (s *Store) AddChannel(name, topic string, private bool, createdBy int64) (C
 		return Channel{}, err
 	}
 	id, _ := res.LastInsertId()
-	if _, err := tx.Exec(`INSERT INTO memberships (channel_id, member_id, role) VALUES (?, ?, 'admin')`, id, createdBy); err != nil {
-		return Channel{}, err
+	// The creator joins only when it belongs to the space (an administrator
+	// making a channel in someone else's space does not).
+	var creatorSpace int64
+	tx.QueryRow(`SELECT space_id FROM members WHERE id = ?`, createdBy).Scan(&creatorSpace)
+	if creatorSpace == spaceID {
+		if _, err := tx.Exec(`INSERT INTO memberships (channel_id, member_id, role) VALUES (?, ?, 'admin')`, id, createdBy); err != nil {
+			return Channel{}, err
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return Channel{}, err
@@ -536,9 +613,9 @@ func (s *Store) AddChannel(name, topic string, private bool, createdBy int64) (C
 	return s.ChannelByID(id)
 }
 
-// ChannelByName finds a channel by name.
-func (s *Store) ChannelByName(name string) (Channel, error) {
-	return scanChannel(s.DB.QueryRow(`SELECT `+chanCols+` FROM channels c WHERE c.name = ?`, name), false)
+// ChannelByName finds a channel by name within a space.
+func (s *Store) ChannelByName(spaceID int64, name string) (Channel, error) {
+	return scanChannel(s.DB.QueryRow(`SELECT `+chanCols+` FROM channels c WHERE c.space_id = ? AND c.name = ?`, spaceID, name), false)
 }
 
 // ChannelByID finds a channel by id.
@@ -554,7 +631,7 @@ func (s *Store) SetChannel(id int64, topic string, retentionDays int) error {
 
 // Channels lists every channel.
 func (s *Store) Channels() ([]Channel, error) {
-	rows, err := s.DB.Query(`SELECT ` + chanCols + ` FROM channels c ORDER BY c.name`)
+	rows, err := s.DB.Query(`SELECT ` + chanCols + ` FROM channels c ORDER BY c.space_id, c.name`)
 	if err != nil {
 		return nil, err
 	}
@@ -588,8 +665,23 @@ func (s *Store) ChannelsFor(memberID int64) ([]Channel, error) {
 	return out, rows.Err()
 }
 
-// Join adds a member to a channel, or changes its role there.
+// ErrOtherSpace means a member was put in a channel of another person's space.
+var ErrOtherSpace = errors.New("that channel is in another person's private space; a member can only be in its own person's channels")
+
+// Join adds a member to a channel, or changes its role there. A member can
+// only ever be in a channel of its own space: this is the rule every other
+// part of the privacy rests on, so it lives here, under everything.
 func (s *Store) Join(channelID, memberID int64, role string) error {
+	var chSpace, mSpace int64
+	if err := s.DB.QueryRow(`SELECT space_id FROM channels WHERE id = ?`, channelID).Scan(&chSpace); err != nil {
+		return ErrNotFound
+	}
+	if err := s.DB.QueryRow(`SELECT space_id FROM members WHERE id = ?`, memberID).Scan(&mSpace); err != nil {
+		return ErrNotFound
+	}
+	if chSpace != mSpace || chSpace == 0 {
+		return ErrOtherSpace
+	}
 	_, err := s.DB.Exec(`INSERT INTO memberships (channel_id, member_id, role) VALUES (?, ?, ?) ON CONFLICT(channel_id, member_id) DO UPDATE SET role = excluded.role`, channelID, memberID, role)
 	return err
 }
@@ -614,7 +706,7 @@ type ChannelMember struct {
 
 // ChannelMembers lists a channel's members.
 func (s *Store) ChannelMembers(channelID int64) ([]ChannelMember, error) {
-	rows, err := s.DB.Query(`SELECT m.id, m.name, m.kind, m.maker, m.created, m.revoked, ms.role FROM members m JOIN memberships ms ON ms.member_id = m.id WHERE ms.channel_id = ? ORDER BY m.name`, channelID)
+	rows, err := s.DB.Query(`SELECT m.id, m.name, m.kind, m.maker, m.created, m.revoked, m.space_id, ms.role FROM members m JOIN memberships ms ON ms.member_id = m.id WHERE ms.channel_id = ? ORDER BY m.name`, channelID)
 	if err != nil {
 		return nil, err
 	}
@@ -622,7 +714,7 @@ func (s *Store) ChannelMembers(channelID int64) ([]ChannelMember, error) {
 	var out []ChannelMember
 	for rows.Next() {
 		var cm ChannelMember
-		if err := rows.Scan(&cm.ID, &cm.Name, &cm.Kind, &cm.Maker, &cm.Created, &cm.Revoked, &cm.Role); err != nil {
+		if err := rows.Scan(&cm.ID, &cm.Name, &cm.Kind, &cm.Maker, &cm.Created, &cm.Revoked, &cm.SpaceID, &cm.Role); err != nil {
 			return nil, err
 		}
 		out = append(out, cm)
@@ -702,10 +794,11 @@ func NewID() string {
 	return string(out[:idx])
 }
 
-// InsertMessage seals and stores a message, and records who it mentions.
-func (s *Store) InsertMessage(channelID, authorID int64, replyTo, body string, mentionIDs []int64) (string, int64, error) {
+// InsertMessage seals a message with its space's key, stores it, and
+// records who it mentions.
+func (s *Store) InsertMessage(channelID, authorID int64, replyTo, body string, mentionIDs []int64, key SpaceKey) (string, int64, error) {
 	id := NewID()
-	sealed, err := s.Keys.Seal([]byte(body), aad(id, channelID))
+	sealed, err := SealSpace(key, []byte(body), aad(id, channelID))
 	if err != nil {
 		return "", 0, err
 	}
@@ -729,7 +822,16 @@ func (s *Store) InsertMessage(channelID, authorID int64, replyTo, body string, m
 const msgSelect = `SELECT g.id, g.channel_id, c.name, g.author_id, m.name, m.kind, m.maker, g.reply_to, g.body, g.created
 	FROM messages g JOIN channels c ON c.id = g.channel_id JOIN members m ON m.id = g.author_id `
 
-func (s *Store) scanMessages(rows *sql.Rows) ([]Message, error) {
+// openBody opens a message body: sealed with the space's key (0.4.0 on),
+// or with the server key (before spaces).
+func (s *Store) openBody(sealed []byte, id string, channelID int64, key SpaceKey) ([]byte, error) {
+	if IsSpaceSealed(sealed) {
+		return OpenSpace(key, sealed, aad(id, channelID))
+	}
+	return s.Keys.Open(sealed, aad(id, channelID))
+}
+
+func (s *Store) scanMessages(rows *sql.Rows, key SpaceKey) ([]Message, error) {
 	defer rows.Close()
 	var out []Message
 	for rows.Next() {
@@ -738,7 +840,7 @@ func (s *Store) scanMessages(rows *sql.Rows) ([]Message, error) {
 		if err := rows.Scan(&g.ID, &g.ChannelID, &g.Channel, &g.AuthorID, &g.Author, &g.AuthorKind, &g.AuthorMaker, &g.ReplyTo, &sealed, &g.Created); err != nil {
 			return nil, err
 		}
-		plain, err := s.Keys.Open(sealed, aad(g.ID, g.ChannelID))
+		plain, err := s.openBody(sealed, g.ID, g.ChannelID, key)
 		if err != nil {
 			return nil, fmt.Errorf("message %s will not open: %w", g.ID, err)
 		}
@@ -749,12 +851,12 @@ func (s *Store) scanMessages(rows *sql.Rows) ([]Message, error) {
 }
 
 // MessageByID opens one message.
-func (s *Store) MessageByID(id string) (Message, error) {
+func (s *Store) MessageByID(id string, key SpaceKey) (Message, error) {
 	rows, err := s.DB.Query(msgSelect+`WHERE g.id = ?`, id)
 	if err != nil {
 		return Message{}, err
 	}
-	ms, err := s.scanMessages(rows)
+	ms, err := s.scanMessages(rows, key)
 	if err != nil {
 		return Message{}, err
 	}
@@ -767,7 +869,7 @@ func (s *Store) MessageByID(id string) (Message, error) {
 // Messages returns a channel's messages oldest first. With after set, it
 // returns the oldest messages after that id; otherwise the newest messages
 // before `before` (or the newest of all), still listed oldest first.
-func (s *Store) Messages(channelID int64, after, before string, limit int) ([]Message, error) {
+func (s *Store) Messages(channelID int64, after, before string, limit int, key SpaceKey) ([]Message, error) {
 	var rows *sql.Rows
 	var err error
 	switch {
@@ -781,12 +883,12 @@ func (s *Store) Messages(channelID int64, after, before string, limit int) ([]Me
 	if err != nil {
 		return nil, err
 	}
-	return s.scanMessages(rows)
+	return s.scanMessages(rows, key)
 }
 
 // Unanswered lists recent messages that mention a member and that the
 // member has not replied to, oldest first.
-func (s *Store) Unanswered(memberID int64, since int64, limit int) ([]Message, error) {
+func (s *Store) Unanswered(memberID int64, since int64, limit int, key SpaceKey) ([]Message, error) {
 	rows, err := s.DB.Query(msgSelect+`JOIN mentions x ON x.message_id = g.id
 		WHERE x.member_id = ? AND g.created >= ? AND g.author_id <> ?
 		AND g.channel_id IN (SELECT channel_id FROM memberships WHERE member_id = ?)
@@ -795,7 +897,7 @@ func (s *Store) Unanswered(memberID int64, since int64, limit int) ([]Message, e
 	if err != nil {
 		return nil, err
 	}
-	return s.scanMessages(rows)
+	return s.scanMessages(rows, key)
 }
 
 // RecentAuthors returns the kinds of the authors of a channel's most recent
@@ -905,6 +1007,7 @@ func (s *Store) Sweep() (int64, error) {
 	s.DB.Exec(`DELETE FROM oauth_codes WHERE expires < ?`, now)
 	s.DB.Exec(`DELETE FROM pairing WHERE expires < ?`, now-86_400_000)
 	s.PruneCredentials()
+	s.PruneWraps()
 	s.DB.Exec(`DELETE FROM deliveries WHERE state <> 'queued' AND created < ?`, now-7*86_400_000)
 	return n, nil
 }
@@ -915,7 +1018,9 @@ func (s *Store) ResealAll(batch int, progress func(done int)) (int, error) {
 	cur := s.Keys.Current()
 	done := 0
 	for {
-		rows, err := s.DB.Query(`SELECT id, channel_id, body FROM messages WHERE substr(body, 1, 1) <> ? LIMIT ?`, []byte{cur}, batch)
+		// Only bodies sealed with the server key; space-sealed bodies start
+		// with a zero byte and have their own keys.
+		rows, err := s.DB.Query(`SELECT id, channel_id, body FROM messages WHERE substr(body, 1, 1) <> ? AND substr(body, 1, 1) <> x'00' LIMIT ?`, []byte{cur}, batch)
 		if err != nil {
 			return done, err
 		}

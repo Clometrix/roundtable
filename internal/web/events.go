@@ -118,6 +118,8 @@ func (s *Server) deliver(ctx context.Context, d store.Delivery) {
 
 type subscriber struct {
 	member int64
+	space  int64
+	key    store.SpaceKey // the subscriber's own space key, from its token
 	name   string
 	ch     chan chat.Event
 }
@@ -202,11 +204,17 @@ func (s *Server) watch(ctx context.Context) {
 			}
 			named := s.st.MentionedIn(m.ID)
 			for _, sub := range subs {
-				if sub.member == m.AuthorID || !in[sub.member] {
+				if sub.member == m.AuthorID || !in[sub.member] || sub.space != m.SpaceID {
+					continue
+				}
+				// Opened with the subscriber's own key: a stream can only
+				// ever carry its own space's words.
+				open, err := s.st.Open(m, sub.key)
+				if err != nil {
 					continue
 				}
 				select {
-				case sub.ch <- chat.NewEvent(s.base, sub.name, m, named[sub.member], true):
+				case sub.ch <- chat.NewEvent(s.base, sub.name, open, named[sub.member], true):
 				default: // a stream that cannot keep up misses events; chat_unread still has them
 				}
 			}
@@ -220,7 +228,7 @@ func (s *Server) stream(w http.ResponseWriter, r *http.Request, c chat.Caller) {
 		apiError(w, err)
 		return
 	}
-	sub := &subscriber{member: c.Member.ID, name: c.Member.Name, ch: make(chan chat.Event, 64)}
+	sub := &subscriber{member: c.Member.ID, space: c.Member.SpaceID, key: c.Key, name: c.Member.Name, ch: make(chan chat.Event, 64)}
 	if !s.hub.add(sub) {
 		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": fmt.Sprintf("at most %d open streams per member", maxStreamsPerMember)})
 		return
