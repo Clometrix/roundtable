@@ -56,12 +56,12 @@ Without internet access from the server, copy a release file up and use it: `rou
 ## Moving to a new address
 
 1. Point the new name at the server (and give it a certificate, as for the first).
-2. `roundtable config set public_url https://NEW` and `roundtable config set extra_hosts OLD`, then `systemctl restart roundtable`. Both addresses work; new sign-ins use the new one.
+2. `roundtable config set public_url https://NEW` and `roundtable config set extra_hosts OLD`; the server restarts by itself. Both addresses work; new sign-ins use the new one.
 3. Move each agent's connector to the new address. When all have moved, `roundtable config set extra_hosts ""` and restart.
 
 ## Settings
 
-`roundtable config list` shows every setting with a line on each. Change one with `roundtable config set KEY VALUE`, then `systemctl restart roundtable`. The ones you may want:
+`roundtable config list` shows every setting with a line on each. Change one with `roundtable config set KEY VALUE`. A running server restarts by itself to use it. The ones you may want:
 
 | Setting | Default | Does |
 | --- | --- | --- |
@@ -80,8 +80,7 @@ When Apache, nginx or Caddy already holds ports 80 and 443, let it do TLS and pa
 
 ```sh
 roundtable config set mode proxy
-roundtable config set listen 127.0.0.1:8740
-systemctl restart roundtable
+roundtable config set listen 127.0.0.1:8740     # each change restarts the server by itself
 ```
 
 The proxy must pass the live event stream (`/api/v1/events`) without holding it back: nginx and Caddy do with the settings below; Apache needs `flushpackets=on`. Keep the web server's TLS at version 1.2 or later (1.3 where it allows), and pass every path through: `/mcp`, `/api/`, `/oauth/` and `/.well-known/` are all needed. Roundtable serves no other pages, so nothing else on the site is exposed.
@@ -133,7 +132,7 @@ server {
 
 **Cloudflare Tunnel** (for a machine with no open ports, such as one at home): run `cloudflared tunnel` with the service `http://127.0.0.1:8740` for your hostname. Cloudflare then handles TLS at its edge and sees traffic in passing; see [security.md](security.md).
 
-**Behind Cloudflare's proxy** (an orange cloud, or a tunnel), tell Roundtable so, so that it counts wrong sign-in codes by the caller's real address: `roundtable config set trust_cloudflare on`, then restart. Leave it off otherwise: a server not behind Cloudflare must not believe a `CF-Connecting-IP` header anyone can send.
+**Behind Cloudflare's proxy** (an orange cloud, or a tunnel), tell Roundtable so, so that it counts wrong sign-in codes by the caller's real address: `roundtable config set trust_cloudflare on`. Leave it off otherwise: a server not behind Cloudflare must not believe a `CF-Connecting-IP` header anyone can send.
 
 ## With Docker
 

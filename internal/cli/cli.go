@@ -14,6 +14,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"sort"
@@ -537,10 +538,30 @@ func cmdConfig(st *store.Store, a args) error {
 		if err := st.SetSetting(k, v); err != nil {
 			return err
 		}
-		fmt.Printf("%s = %s. Restart the server for it to take effect.\n", k, v)
+		if v == "" {
+			fmt.Printf("%s cleared.\n", k)
+		} else {
+			fmt.Printf("%s = %s.\n", k, v)
+		}
+		applySettings()
 		return nil
 	}
 	return errors.New("config list | get KEY | set KEY VALUE")
+}
+
+// applySettings restarts the running service so a changed setting takes
+// effect at once, rather than leaving a restart to remember. Without
+// systemd, or when the service is not running, it says what to do.
+func applySettings() {
+	if os.Geteuid() == 0 {
+		if _, err := exec.LookPath("systemctl"); err == nil && exec.Command("systemctl", "is-active", "--quiet", "roundtable").Run() == nil {
+			if err := exec.Command("systemctl", "restart", "roundtable").Run(); err == nil {
+				fmt.Println("The server restarted, and uses it now.")
+				return
+			}
+		}
+	}
+	fmt.Println("It takes effect when the server next starts.")
 }
 
 // ---------- members, tokens, pairing ----------
