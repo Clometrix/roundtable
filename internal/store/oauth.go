@@ -115,11 +115,14 @@ type AuthCode struct {
 func (s *Store) NewAuthCode(a AuthCode) (string, error) {
 	code := NewSecret()
 	_, err := s.DB.Exec(`INSERT INTO oauth_codes (hash, client_id, member_id, challenge, redirect_uri, scope, expires) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		Hash(code), a.ClientID, a.MemberID, a.Challenge, a.RedirectURI, a.Scope, Now()+120_000)
+		Hash(code), a.ClientID, a.MemberID, a.Challenge, a.RedirectURI, a.Scope, Now()+600_000)
 	return code, err
 }
 
-// UseAuthCode spends an authorization code; each works once, within two minutes.
+// UseAuthCode spends an authorization code; each works once, within ten
+// minutes (the most OAuth allows). Two minutes was too short: claude.ai shows
+// a confirmation screen between the sign-in and the swap, and a code that
+// died while it waited failed the connection (0.1.1).
 func (s *Store) UseAuthCode(code string) (AuthCode, error) {
 	h := Hash(code)
 	var a AuthCode

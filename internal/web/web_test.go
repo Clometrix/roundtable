@@ -628,3 +628,39 @@ func TestEventStream(t *testing.T) {
 		t.Fatalf("stream:\n%s", all)
 	}
 }
+
+// TestBehindProxy is the setup on a real server: Roundtable on 127.0.0.1,
+// reached through Apache or nginx under its public name. 0.1.0 refused every
+// MCP call there (the library's localhost guard); this would have caught it.
+func TestBehindProxy(t *testing.T) {
+	r := newRig(t)
+	public := "chat.example.test"
+	r.st.SetSetting("public_url", "https://"+public)
+	srv, err := New(r.sv, slog.New(slog.NewTextHandler(io.Discard, nil)), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(srv)
+	defer ts.Close()
+	tok := r.token(r.claude, "rw")
+	post := func(host string) int {
+		req, _ := http.NewRequest("POST", ts.URL+"/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))
+		req.Host = host
+		req.Header.Set("Authorization", "Bearer "+tok)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json, text/event-stream")
+		req.Header.Set("MCP-Protocol-Version", "2025-06-18")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+	if code := post(public); code != 200 {
+		t.Fatalf("a call for the public name through a local proxy got %d", code)
+	}
+	if code := post("evil.example"); code != http.StatusMisdirectedRequest {
+		t.Fatalf("a call for another name got %d", code)
+	}
+}

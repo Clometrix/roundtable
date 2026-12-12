@@ -84,6 +84,13 @@ func New(sv *chat.Service, log *slog.Logger, proxy bool) (*Server, error) {
 
 // ServeHTTP adds the headers every answer carries, and caps request size.
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	// Only requests for this server's own name (or localhost, for checks on
+	// the machine itself) are answered: a page elsewhere cannot point a
+	// browser's DNS at this server and reach it under another name.
+	if !s.ownHost(r.Host) {
+		http.Error(w, "This server answers only at "+s.base, http.StatusMisdirectedRequest)
+		return
+	}
 	h := w.Header()
 	h.Set("Strict-Transport-Security", "max-age=63072000; includeSubDomains")
 	h.Set("X-Content-Type-Options", "nosniff")
@@ -96,6 +103,23 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, 256<<10)
 	normaliseAuth(r)
 	s.mux.ServeHTTP(w, r)
+}
+
+// ownHost says whether a request's Host is this server's public name, or
+// this machine.
+func (s *Server) ownHost(host string) bool {
+	want := strings.TrimPrefix(s.base, "https://")
+	if strings.EqualFold(host, want) {
+		return true
+	}
+	h := host
+	if hh, _, err := net.SplitHostPort(host); err == nil {
+		h = hh
+	}
+	if strings.EqualFold(h, strings.Split(want, ":")[0]) {
+		return true
+	}
+	return h == "localhost" || h == "127.0.0.1" || h == "::1"
 }
 
 // normaliseAuth accepts a token however a client sends it: "Bearer rt_...",

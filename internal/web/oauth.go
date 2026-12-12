@@ -541,18 +541,38 @@ func (s *Server) token(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	v := r.PostForm
+	// The client's id comes in the form, or, from apps that send it the way
+	// confidential clients do, as the user name of HTTP Basic auth (with an
+	// empty or ignored secret: these are public clients, and PKCE is what
+	// proves the caller).
 	clientID := v.Get("client_id")
+	if user, _, ok := r.BasicAuth(); ok && clientID == "" {
+		clientID, _ = url.QueryUnescape(user)
+	}
+	refuse := func(why, desc string) {
+		s.log.Warn("oauth token refused", "reason", why, "client", clientID, "grant", v.Get("grant_type"))
+		s.st.Audit(0, "token-refused", why+" "+clientID, "oauth")
+		oauthError(w, http.StatusBadRequest, "invalid_grant", desc)
+	}
 	switch v.Get("grant_type") {
 	case "authorization_code":
 		a, err := s.st.UseAuthCode(v.Get("code"))
-		if err != nil || a.ClientID != clientID || !sameRedirect(a.RedirectURI, v.Get("redirect_uri")) {
-			oauthError(w, http.StatusBadRequest, "invalid_grant", "code not accepted")
+		switch {
+		case err != nil:
+			refuse("code unknown, used or expired", "code not accepted")
+			return
+		case a.ClientID != clientID:
+			refuse("client differs from the one that asked ("+a.ClientID+")", "code not accepted")
+			return
+		case v.Get("redirect_uri") != "" && !sameRedirect(a.RedirectURI, v.Get("redirect_uri")):
+			refuse("redirect differs ("+v.Get("redirect_uri")+")", "code not accepted")
 			return
 		}
 		if !pkceOK(a.Challenge, v.Get("code_verifier")) {
-			oauthError(w, http.StatusBadRequest, "invalid_grant", "code_verifier does not match")
+			refuse("code_verifier does not match", "code_verifier does not match")
 			return
 		}
+		s.st.Audit(a.MemberID, "signed-in", clientID, "oauth")
 		c, err := s.client(r.Context(), clientID)
 		name := clientID
 		if err == nil {
@@ -562,7 +582,7 @@ func (s *Server) token(w http.ResponseWriter, r *http.Request) {
 	case "refresh_token":
 		cred, m, err := s.st.CheckSecret(v.Get("refresh_token"), "refresh")
 		if err != nil || cred.ClientID != clientID {
-			oauthError(w, http.StatusBadRequest, "invalid_grant", "refresh token not accepted")
+			refuse("refresh token not accepted", "refresh token not accepted")
 			return
 		}
 		// Each refresh token works once; a new one comes with the new access token.

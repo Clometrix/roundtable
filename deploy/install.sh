@@ -41,7 +41,7 @@ chown roundtable:roundtable /var/lib/roundtable/roundtable.db* && chmod 0660 /va
 
 install -m 0644 "$here/roundtable.service" /etc/systemd/system/roundtable.service
 systemctl daemon-reload
-systemctl enable --now roundtable
+systemctl enable roundtable >/dev/null 2>&1; systemctl restart roundtable
 sleep 2
 systemctl --no-pager --lines=5 status roundtable || true
 

@@ -245,5 +245,10 @@ func New(sv *chat.Service, logger *slog.Logger) *mcp.Server {
 // carries its own token, so no session lives on the server.
 func Handler(s *mcp.Server) http.Handler {
 	return mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return s },
-		&mcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true})
+		// The library's DNS-rebinding guard refuses any request to a server
+		// listening on 127.0.0.1 whose Host is not localhost. It is meant for
+		// MCP servers on a person's own computer; behind Apache or nginx it
+		// refused every real request (0.1.1). The web package checks Host
+		// against the public address instead, for every route.
+		&mcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true, DisableLocalhostProtection: true})
 }
