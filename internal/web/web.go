@@ -77,12 +77,40 @@ func New(sv *chat.Service, log *slog.Logger, proxy bool) (*Server, error) {
 	mux.HandleFunc("GET /{$}", s.root)
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("ok\n")) })
 	mux.Handle("/mcp", s.mcp)
-	mux.Handle("/mcp/", s.mcp)
+	// /mcp/NAME: the same server, for a connector that signs in as the agent
+	// NAME. Its sign-in is pointed at its own resource, so the app asks for
+	// that address and the agent is named after it.
+	named := mcpserver.Handler(mcpSrv)
+	mux.HandleFunc("/mcp/", func(w http.ResponseWriter, r *http.Request) {
+		name := agentFromPath(r.URL.Path)
+		if name == "" {
+			s.mcp.ServeHTTP(w, r)
+			return
+		}
+		auth.RequireBearerToken(s.verify, &auth.RequireBearerTokenOptions{
+			ResourceMetadataURL:    base + "/.well-known/oauth-protected-resource/mcp/" + name,
+			AllowMissingExpiration: true,
+		})(named).ServeHTTP(w, r)
+	})
 	s.routeAPI(mux)
 	s.routeOAuth(mux)
 	s.routeIcons(mux)
 	s.mux = mux
 	return s, nil
+}
+
+// agentFromPath reads the agent a connector's address names: /mcp/duet is
+// duet; /mcp is none.
+func agentFromPath(path string) string {
+	rest := strings.Trim(strings.TrimPrefix(path, "/mcp"), "/")
+	if rest == "" || strings.Contains(rest, "/") {
+		return ""
+	}
+	name := chat.AgentSlug(rest)
+	if !chat.ValidName(name) {
+		return ""
+	}
+	return name
 }
 
 // ServeHTTP adds the headers every answer carries, and caps request size.

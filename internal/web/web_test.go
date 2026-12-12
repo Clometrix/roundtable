@@ -975,3 +975,80 @@ func TestIcons(t *testing.T) {
 		}
 	}
 }
+
+// TestNamedConnectors: two connectors from one app account, one at /mcp and
+// one at /mcp/duet, are two agents with their own read positions; signing
+// in at /mcp/duet again is still duet.
+func TestNamedConnectors(t *testing.T) {
+	r := newRig(t)
+	code, _, err := r.sv.NewInvite(chat.Caller{Member: r.owner, Scope: "rw", Key: r.key})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The named address points its sign-in at its own resource.
+	resp, _ := http.Post(r.ts.URL+"/mcp/duet", "application/json", strings.NewReader("{}"))
+	if resp.StatusCode != 401 || !strings.Contains(resp.Header.Get("WWW-Authenticate"), "/.well-known/oauth-protected-resource/mcp/duet") {
+		t.Fatalf("401 at /mcp/duet: %d %s", resp.StatusCode, resp.Header.Get("WWW-Authenticate"))
+	}
+	var meta map[string]any
+	resp, _ = http.Get(r.ts.URL + "/.well-known/oauth-protected-resource/mcp/duet")
+	json.NewDecoder(resp.Body).Decode(&meta)
+	if !strings.HasSuffix(meta["resource"].(string), "/mcp/duet") {
+		t.Fatalf("resource metadata: %v", meta)
+	}
+
+	noFollow := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	redirect := "https://claude.ai/api/mcp/auth_callback"
+	resp, _ = http.Post(r.ts.URL+"/oauth/register", "application/json", strings.NewReader(`{"client_name":"Claude","redirect_uris":["`+redirect+`"]}`))
+	var reg map[string]any
+	json.NewDecoder(resp.Body).Decode(&reg)
+	signIn := func(resource string) string {
+		verifier := strings.Repeat("v", 50)
+		sum := sha256.Sum256([]byte(verifier))
+		form := url.Values{"client_id": {reg["client_id"].(string)}, "redirect_uri": {redirect}, "response_type": {"code"}, "state": {"s"},
+			"code_challenge": {base64.RawURLEncoding.EncodeToString(sum[:])}, "code_challenge_method": {"S256"}, "pairing_code": {code}}
+		if resource != "" {
+			form.Set("resource", meta["resource"].(string)[:strings.Index(meta["resource"].(string), "/mcp")]+resource)
+		}
+		resp, _ := noFollow.PostForm(r.ts.URL+"/oauth/authorize", form)
+		loc, _ := url.Parse(resp.Header.Get("Location"))
+		if loc.Query().Get("code") == "" {
+			t.Fatalf("sign-in for %q: %d %s", resource, resp.StatusCode, resp.Header.Get("Location"))
+		}
+		resp, _ = http.PostForm(r.ts.URL+"/oauth/token", url.Values{"grant_type": {"authorization_code"}, "code": {loc.Query().Get("code")}, "redirect_uri": {redirect},
+			"client_id": {reg["client_id"].(string)}, "code_verifier": {verifier}})
+		var tok map[string]any
+		json.NewDecoder(resp.Body).Decode(&tok)
+		return tok["access_token"].(string)
+	}
+	name := func(tok string) string {
+		out, _ := call(t, r.session(tok), "chat_whoami", nil)
+		var w struct{ Name string }
+		json.Unmarshal([]byte(out), &w)
+		return w.Name
+	}
+	duet := signIn("/mcp/duet")
+	if n := name(duet); n != "duet" {
+		t.Fatalf("the /mcp/duet connector signed in as %q", n)
+	}
+	if n := name(signIn("/mcp/duet")); n != "duet" {
+		t.Fatalf("signing in again at /mcp/duet gave %q", n)
+	}
+	if n := name(signIn("/mcp")); n == "duet" {
+		t.Fatal("the plain connector signed in as duet")
+	}
+	// Their own read positions: duet reading does not mark it for claude.
+	r.sv.Post(r.me(), "general", "news for everyone", "")
+	call(t, r.session(duet), "chat_unread", nil)
+	if out, _ := call(t, r.session(r.token(r.claude, "rw")), "chat_unread", nil); !strings.Contains(out, "news for everyone") {
+		t.Fatalf("duet's read hid the message from claude: %s", out)
+	}
+	// An address naming something that cannot be a name is refused at sign-in.
+	verifier := strings.Repeat("v", 50)
+	sum := sha256.Sum256([]byte(verifier))
+	resp, _ = noFollow.Get(r.ts.URL + "/oauth/authorize?" + url.Values{"client_id": {reg["client_id"].(string)}, "redirect_uri": {redirect}, "response_type": {"code"},
+		"code_challenge": {base64.RawURLEncoding.EncodeToString(sum[:])}, "code_challenge_method": {"S256"}, "resource": {"https://elsewhere.example/mcp/duet"}}.Encode())
+	if loc := resp.Header.Get("Location"); !strings.Contains(loc, "invalid_target") {
+		t.Fatalf("a resource on another server was taken: %d %s", resp.StatusCode, loc)
+	}
+}

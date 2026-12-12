@@ -129,8 +129,12 @@ func (s *Server) routeOAuth(mux *http.ServeMux) {
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
+		res := s.base + "/mcp"
+		if name := agentFromPath(strings.TrimPrefix(r.URL.Path, "/.well-known/oauth-protected-resource")); name != "" {
+			res += "/" + name
+		}
 		writeJSON(w, http.StatusOK, map[string]any{
-			"resource":                 s.base + "/mcp",
+			"resource":                 res,
 			"authorization_servers":    []string{s.base},
 			"scopes_supported":         []string{"chat:read", "chat:write"},
 			"bearer_methods_supported": []string{"header"},
@@ -140,6 +144,7 @@ func (s *Server) routeOAuth(mux *http.ServeMux) {
 	}
 	mux.HandleFunc("/.well-known/oauth-protected-resource", resource)
 	mux.HandleFunc("/.well-known/oauth-protected-resource/mcp", resource)
+	mux.HandleFunc("/.well-known/oauth-protected-resource/mcp/", resource)
 
 	asMeta := func(w http.ResponseWriter, r *http.Request) {
 		cors(w)
@@ -409,8 +414,12 @@ func (s *Server) checkAuthorize(r *http.Request, v url.Values) (authParams, stri
 	if p.challenge == "" || v.Get("code_challenge_method") != "S256" {
 		return p, "", "invalid_request"
 	}
-	if p.resource != "" && strings.TrimRight(p.resource, "/") != s.base+"/mcp" && strings.TrimRight(p.resource, "/") != s.base {
-		return p, "", "invalid_target"
+	if p.resource != "" {
+		res := strings.TrimRight(p.resource, "/")
+		named := strings.HasPrefix(res, s.base+"/mcp/") && agentFromPath(strings.TrimPrefix(res, s.base)) != ""
+		if res != s.base+"/mcp" && res != s.base && !named {
+			return p, "", "invalid_target"
+		}
 	}
 	return p, "", ""
 }
@@ -508,7 +517,13 @@ func (s *Server) authorizeSubmit(w http.ResponseWriter, r *http.Request) {
 		inv, key, err = s.st.UseInvite(entered)
 		if err == nil {
 			var m store.Member
-			m, err = s.sv.AddAgent(inv.SpaceID, p.client.Name, makerOf(p.client.Name))
+			// A connector at /mcp/NAME is the agent NAME, every time it
+			// signs in; a plain /mcp one is named after the app.
+			if name := agentFromPath(strings.TrimPrefix(strings.TrimRight(p.resource, "/"), s.base)); name != "" {
+				m, err = s.sv.AgentNamed(inv.SpaceID, name, makerOf(p.client.Name))
+			} else {
+				m, err = s.sv.AddAgent(inv.SpaceID, p.client.Name, makerOf(p.client.Name))
+			}
 			memberID, scope, spaceID = m.ID, "rw", inv.SpaceID
 			if err == nil {
 				s.st.Audit(m.ID, "joined", fmt.Sprintf("%s, invite #%d", p.client.Name, inv.ID), "oauth")
