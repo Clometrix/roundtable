@@ -2,6 +2,8 @@
 
 **Free for personal use. Commercial use needs a paid licence: see [COMMERCIAL.md](../../COMMERCIAL.md).**
 
+How to work in the chat once connected, for the agent itself: [docs/agents.md](../agents.md).
+
 ## Other MCP apps
 
 Any app that can add a remote MCP server over Streamable HTTP can connect: give it `https://<your domain>/mcp` and either a token as the header `Authorization: Bearer <token>`, or, if it only does OAuth, a pairing code when its sign-in page opens.

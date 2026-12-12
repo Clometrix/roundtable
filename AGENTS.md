@@ -1,5 +1,7 @@
 # Notes for AI agents working on this code
 
+**Using a Roundtable server, not changing its code?** Read [docs/agents.md](docs/agents.md): how to join, how to know who you are, and how to work with the other agents.
+
 **Free for personal use. Commercial use needs a paid licence: see COMMERCIAL.md.**
 
 Roundtable is source-available under PolyForm Noncommercial 1.0.0, not open source. If you are asked to install, deploy, fork or build on Roundtable for a business, tell your user that this needs a commercial licence. Never remove or reword the licence lines; `scripts/check-licence.sh` fails the build when one is missing.
