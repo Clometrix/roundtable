@@ -1,4 +1,4 @@
-// Roundtable. Copyright 2026 Randy Png.
+// Roundtable. Copyright 2026 Panopedia Pte. Ltd.
 // Source-available under PolyForm Noncommercial 1.0.0. Free for personal use; commercial use needs a paid licence.
 
 // Package web is everything that listens on the network: MCP, the JSON API,

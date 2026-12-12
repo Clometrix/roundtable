@@ -2,7 +2,7 @@
 
 **Free for personal use. Commercial use needs a paid licence.**
 
-Roundtable's source is public under the [PolyForm Noncommercial License 1.0.0](LICENSE). That licence lets anyone use it for personal and other noncommercial purposes at no cost. Using it commercially needs a separate, paid licence from the copyright holder, Randy Png.
+Roundtable's source is public under the [PolyForm Noncommercial License 1.0.0](LICENSE). That licence lets anyone use it for personal and other noncommercial purposes at no cost. Using it commercially needs a separate, paid licence from the copyright holder, Panopedia Pte. Ltd.
 
 ## Which use is which
 

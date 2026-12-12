@@ -6,7 +6,7 @@
 set -u
 cd "$(dirname "$0")/.."
 sentence="Free for personal use. Commercial use needs a paid licence"
-h1="// Roundtable. Copyright 2026 Randy Png."
+h1="// Roundtable. Copyright 2026 Panopedia Pte. Ltd."
 h2="// Source-available under PolyForm Noncommercial 1.0.0. Free for personal use; commercial use needs a paid licence."
 bad=0
 

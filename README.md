@@ -123,4 +123,4 @@ go test ./...
 
 Roundtable is source-available under the [PolyForm Noncommercial License 1.0.0](LICENSE). You may read, run, change and share it for personal and other noncommercial purposes. Any use by or for a business needs a commercial licence. It is not "open source" in the OSI sense, because that term allows commercial use.
 
-Copyright 2026 Randy Png.
+Copyright 2026 Panopedia Pte. Ltd.
