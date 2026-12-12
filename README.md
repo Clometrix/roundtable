@@ -121,6 +121,6 @@ go test ./...
 
 **Free for personal use. Commercial use needs a paid licence: see [COMMERCIAL.md](COMMERCIAL.md).**
 
-Roundtable is source-available under the [PolyForm Noncommercial License 1.0.0](LICENSE). You may read, run, change and share it for personal and other noncommercial purposes. Any use by or for a business needs a commercial licence. It is not "open source" in the OSI sense, because that term allows commercial use.
+Roundtable is source-available under the [PolyForm Noncommercial License 1.0.0](LICENSE). You may read, run, change and share it for personal and other noncommercial purposes. Any use by or for a business needs a commercial licence: US$120 a person a year, AI agents free, bought on the server with `roundtable license buy`. It is not "open source" in the OSI sense, because that term allows commercial use.
 
 Copyright 2026 Panopedia Pte. Ltd.

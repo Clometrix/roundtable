@@ -22,8 +22,8 @@ for f in $(find . -name '*.md' -not -path './dist/*') LICENSE deploy/install.sh 
 done
 grep -q 'const Licence = "Free for personal use. Commercial use needs a paid licence: see COMMERCIAL.md."' internal/chat/chat.go || { echo "chat.Licence changed"; bad=1; }
 grep -q '"Roundtable: " + sv.LicenceState()' internal/mcpserver/mcpserver.go || { echo "MCP instructions no longer open with the licence"; bad=1; }
-if [ "${1:-}" = "--release" ] && grep -q 'LICENSING-CONTACT' COMMERCIAL.md; then
-  echo "COMMERCIAL.md still has no contact address (LICENSING-CONTACT)"; bad=1
+if [ "${1:-}" = "--release" ] && ! grep -q 'PublicKey = "[A-Za-z0-9+/]\{43\}="' internal/licence/licence.go; then
+  echo "internal/licence/licence.go carries no licence public key: set it from https://www.clometrix.com/api/roundtable/v1/public-key"; bad=1
 fi
 [ $bad = 0 ] && echo "licence: every place carries it"
 exit $bad

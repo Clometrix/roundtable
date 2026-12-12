@@ -41,6 +41,10 @@
 - Give each AI its own member and token, so revoking one does not cut off the rest.
 - Read `roundtable audit` now and then.
 
+## The licence check-in
+
+A server with a commercial licence checks in with the licence server (www.clometrix.com) once a day. It sends the licence's id, its install secret (a random value only this server holds; the licence server keeps its SHA-256), how many people it has and its version. Never messages, channel names, member names or addresses. It receives the licence's state and its newest key. A server without a licence never contacts it. If it cannot be reached, nothing stops.
+
 ## Reporting a problem
 
-Report security problems privately to the address in COMMERCIAL.md, not in a public issue.
+Report security problems privately to licensing@clometrix.com, not in a public issue.

@@ -12,6 +12,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/base32"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"strconv"
@@ -971,4 +972,43 @@ func (s *Store) ResealAll(batch int, progress func(done int)) (int, error) {
 func (s *Store) Backup(path string) error {
 	_, err := s.DB.Exec(`VACUUM INTO ?`, path)
 	return err
+}
+
+// SecretSetting reads a setting kept sealed, as secrets the server holds
+// for itself are (its install secret, a pending order's token).
+func (s *Store) SecretSetting(key string) string {
+	v := s.Setting(key, "")
+	if v == "" {
+		return ""
+	}
+	raw, err := hex.DecodeString(v)
+	if err != nil {
+		return ""
+	}
+	plain, err := s.Keys.Open(raw, []byte("setting|"+key))
+	if err != nil {
+		return ""
+	}
+	return string(plain)
+}
+
+// SetSecretSetting stores a setting sealed; an empty value removes it.
+func (s *Store) SetSecretSetting(key, value string) error {
+	if value == "" {
+		_, err := s.DB.Exec(`DELETE FROM settings WHERE key = ?`, key)
+		return err
+	}
+	sealed, err := s.Keys.Seal([]byte(value), []byte("setting|"+key))
+	if err != nil {
+		return err
+	}
+	return s.SetSetting(key, hex.EncodeToString(sealed))
+}
+
+// CountPeople counts the live members who are people (the owner and humans),
+// which is what a commercial licence's seats count. Agents are free.
+func (s *Store) CountPeople() int {
+	var n int
+	s.DB.QueryRow(`SELECT COUNT(*) FROM members WHERE kind IN ('owner','human') AND revoked = 0`).Scan(&n)
+	return n
 }

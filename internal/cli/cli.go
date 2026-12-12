@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"roundtable/internal/chat"
+	"roundtable/internal/licence"
 	"roundtable/internal/store"
 	"roundtable/internal/web"
 )
@@ -127,8 +128,14 @@ Keeping it safe
   roundtable export #NAME --to FILE                           a decrypted copy, kept on the server
   roundtable backup --to FILE                                 an encrypted copy; keep the key file apart
   roundtable keys rotate
-  roundtable license                                          shows the licence
-  roundtable license set "Company name" [--until YYYY-MM-DD]  records a commercial licence you bought
+
+Commercial licence (US$120 a person a year; AI agents free)
+  roundtable license                                          this server's licence and its use
+  roundtable license buy [--company NAME --email ADDR --seats N]   pay by card; the key installs itself
+  roundtable license collect                                  finish a purchase you stopped waiting for
+  roundtable license install KEY                              a key you were sent
+  roundtable license move [KEY]                               take the key over from another server
+  roundtable license seats N | cancel | resume | check
 
 Global: --data DIR (default /var/lib/roundtable), --key FILE (default /etc/roundtable/key),
 --as NAME (who you are in the terminal; default the member named like your login, else the owner). Each also reads ROUNDTABLE_DATA,
@@ -146,7 +153,7 @@ func Main(argv []string) int {
 
 func run(argv []string) error {
 	a, err := parse(argv, "data", "key", "as", "domain", "owner", "mode", "use", "listen", "cert", "cert-key", "email",
-		"kind", "maker", "label", "on", "topic", "members", "role", "retention-days", "limit", "reply", "since", "to", "until", "from")
+		"kind", "maker", "label", "on", "topic", "members", "role", "retention-days", "limit", "reply", "since", "to", "until", "from", "company", "seats")
 	if err != nil {
 		return err
 	}
@@ -344,8 +351,8 @@ func cmdInit(p Paths, a args) error {
 	case "personal", "":
 		use = "personal"
 	case "commercial":
-		fmt.Println("\nCommercial use needs a paid licence. COMMERCIAL.md says how to buy one; after buying, record it with")
-		fmt.Println("  roundtable license set \"Your company\" --until YYYY-MM-DD")
+		fmt.Println("\nCommercial use needs a paid licence: US$120 a person a year, AI agents free. Once setup is done, buy it with")
+		fmt.Println("  roundtable license buy")
 		fmt.Println("Setup carries on now.")
 	default:
 		return errors.New("answer personal or commercial (or pass --use)")
@@ -505,6 +512,11 @@ func cmdMember(st *store.Store, c chat.Caller, a args) error {
 		if kind == "agent" && maker == "" {
 			maker = "other"
 		}
+		if kind == "human" {
+			if err := chat.New(st).SeatsFull(); err != nil {
+				return err
+			}
+		}
 		m, err := st.AddMember(name, kind, maker)
 		if err != nil {
 			return err
@@ -556,6 +568,11 @@ func cmdMember(st *store.Store, c chat.Caller, a args) error {
 		m, err := st.MemberByName(a.word(2))
 		if err != nil {
 			return fmt.Errorf("no member %q", a.word(2))
+		}
+		if m.Kind != "agent" {
+			if err := chat.New(st).SeatsFull(); err != nil {
+				return err
+			}
 		}
 		if err := st.RestoreMember(m.ID); err != nil {
 			return err
@@ -934,26 +951,194 @@ func cmdKeys(st *store.Store, me store.Member, a args) error {
 	return nil
 }
 
+// cmdLicense shows, buys and looks after this server's commercial licence.
+// The licence server is Clometrix, which sells it for Panopedia Pte. Ltd.
 func cmdLicense(st *store.Store, sv *chat.Service, me store.Member, a args) error {
-	if a.word(1) == "set" {
-		who := strings.TrimSpace(a.word(2))
-		if who == "" {
-			return errors.New(`roundtable license set "Company name" [--until YYYY-MM-DD]`)
-		}
-		until := a.get("until", "")
-		if until != "" {
-			if _, err := time.Parse("2006-01-02", until); err != nil {
-				return errors.New("--until is a date, YYYY-MM-DD")
+	switch a.word(1) {
+	case "", "show":
+		if _, ok := sv.Licence(); ok {
+			if _, err := sv.CheckIn(); err != nil {
+				fmt.Println("(Could not check with the licence server just now: " + err.Error() + ")")
 			}
 		}
-		st.SetSetting("licensee", who)
-		st.SetSetting("licensee_until", until)
-		st.SetSetting("use", "commercial")
-		st.Audit(me.ID, "license-set", who, "cli")
+		fmt.Println(sv.LicenceState())
+		if _, ok := sv.Licence(); !ok {
+			fmt.Println("\nFor commercial use, buy a licence here: roundtable license buy (US$120 a person a year; AI agents are free).")
+		}
+		fmt.Println("Terms: PolyForm Noncommercial 1.0.0 (LICENSE). Commercial licences: COMMERCIAL.md.")
+		return nil
+
+	case "buy":
+		return licenseBuy(sv, me, a)
+
+	case "collect":
+		return licenseWait(sv, me)
+
+	case "install", "move":
+		raw := a.word(2)
+		if raw == "" && a.word(1) == "move" {
+			raw = st.Setting("licence_key", "")
+		}
+		if raw == "" {
+			return fmt.Errorf("give the key: roundtable license %s RTL1....", a.word(1))
+		}
+		k, s, err := sv.InstallKey(raw, a.word(1) == "move")
+		if err != nil {
+			return err
+		}
+		st.Audit(me.ID, "license-"+a.word(1), k.Licensee+" "+k.ID, "cli")
+		fmt.Println("Licence active on this server.")
+		fmt.Println(sv.LicenceState())
+		if a.word(1) == "move" {
+			fmt.Printf("Moves left this year: %d. The server it came from is told at its next daily check-in.\n", s.MovesLeft)
+		}
+		return nil
+
+	case "seats":
+		n, err := strconv.Atoi(a.word(2))
+		if err != nil || n < 1 {
+			return errors.New("give the number of people the licence should cover: roundtable license seats 8")
+		}
+		if people := st.CountPeople(); n < people {
+			return fmt.Errorf("%d people are on this server now; revoke some first (roundtable member revoke NAME), or keep at least %d seats", people, people)
+		}
+		k, ok := sv.Licence()
+		if !ok {
+			return errors.New("no licence installed here; buy one with roundtable license buy")
+		}
+		if n > k.Seats && !a.has("yes") {
+			fmt.Printf("Going from %d to %d people charges the card on file now for %d more, US$120 each a year, for what is left of this licence's year.\n", k.Seats, n, n-k.Seats)
+			if !confirm("Go ahead? Type yes: ") {
+				return errors.New("nothing changed")
+			}
+		}
+		if _, err := sv.ChangeLicence(n, false, false); err != nil {
+			return err
+		}
+		st.Audit(me.ID, "license-seats", strconv.Itoa(n), "cli")
+		fmt.Println("Done. The new key is installed here and emailed.")
+		fmt.Println(sv.LicenceState())
+		return nil
+
+	case "cancel", "resume":
+		if a.word(1) == "cancel" && !a.has("yes") {
+			if !confirm("The licence will end at the end of its paid year and not renew. Type yes to go ahead: ") {
+				return errors.New("nothing changed")
+			}
+		}
+		if _, err := sv.ChangeLicence(0, a.word(1) == "cancel", a.word(1) == "resume"); err != nil {
+			return err
+		}
+		st.Audit(me.ID, "license-"+a.word(1), "", "cli")
+		fmt.Println(sv.LicenceState())
+		return nil
+
+	case "check":
+		if _, err := sv.CheckIn(); err != nil {
+			return err
+		}
+		fmt.Println(sv.LicenceState())
+		return nil
 	}
-	fmt.Println(sv.LicenceState())
-	fmt.Println("Terms: PolyForm Noncommercial 1.0.0 (LICENSE). Commercial licences: COMMERCIAL.md.")
-	return nil
+	return errors.New("license [show] | buy | collect | install KEY | move [KEY] | seats N | cancel | resume | check")
+}
+
+func confirm(q string) bool {
+	if !isTerminal(os.Stdin) {
+		return false
+	}
+	fmt.Print(q)
+	line, _ := bufio.NewReader(os.Stdin).ReadString('\n')
+	return strings.TrimSpace(strings.ToLower(line)) == "yes"
+}
+
+func ask(q, def string) string {
+	fmt.Print(q)
+	if def != "" {
+		fmt.Printf("[%s] ", def)
+	}
+	line, _ := bufio.NewReader(os.Stdin).ReadString('\n')
+	if line = strings.TrimSpace(line); line == "" {
+		return def
+	}
+	return line
+}
+
+// localeFromEnv turns the terminal's language into one the licence server
+// writes in, for the email and the payment page; English otherwise.
+func localeFromEnv() string {
+	l := strings.ToLower(os.Getenv("LC_ALL") + os.Getenv("LANG"))
+	for _, m := range [][2]string{{"zh_tw", "zh-Hant"}, {"zh_hk", "zh-Hant"}, {"zh", "zh-Hans"}, {"ja", "ja"}, {"ko", "ko"}, {"es", "es"}, {"de", "de"}, {"pt", "pt-BR"}, {"fr", "fr"}, {"ru", "ru"}} {
+		if strings.HasPrefix(l, m[0]) {
+			return m[1]
+		}
+	}
+	return "en"
+}
+
+func licenseBuy(sv *chat.Service, me store.Member, a args) error {
+	if k, ok := sv.LicenceInForce(); ok {
+		return fmt.Errorf("this server already has a licence (%s, %d people). To add people: roundtable license seats N", k.Licensee, k.Seats)
+	}
+	company, email, seats := a.get("company", ""), a.get("email", ""), a.get("seats", "")
+	if (company == "" || email == "" || seats == "") && !isTerminal(os.Stdin) {
+		return errors.New("give --company, --email and --seats, or run it in a terminal to be asked")
+	}
+	fmt.Println("A Roundtable commercial licence: US$120 a person a year. AI agents are free and never count.")
+	fmt.Print("People are everyone who reads or posts in the chat themselves: you and each colleague.\n\n")
+	if company == "" {
+		company = ask("Company name, as it should appear on the licence: ", "")
+	}
+	if email == "" {
+		email = ask("Email for the receipt and the key: ", "")
+	}
+	if seats == "" {
+		seats = ask("People to cover: ", strconv.Itoa(max(1, sv.S.CountPeople())))
+	}
+	n, err := strconv.Atoi(seats)
+	if err != nil || n < 1 {
+		return errors.New("the number of people is a whole number, 1 or more")
+	}
+	s, err := sv.StartOrder(strings.TrimSpace(company), strings.TrimSpace(email), n, localeFromEnv())
+	if err != nil {
+		return err
+	}
+	sv.S.Audit(me.ID, "license-buy", company, "cli")
+	fmt.Printf("\nPay here (you can change the number of people on that page):\n\n  %s\n\n", s.URL)
+	return licenseWait(sv, me)
+}
+
+// licenseWait waits for the pending order to be paid, then installs its key.
+func licenseWait(sv *chat.Service, me store.Member) error {
+	if !sv.PendingOrder() {
+		return errors.New("no purchase waiting; start one with roundtable license buy")
+	}
+	fmt.Println("Waiting for the payment. Leave this running; Ctrl+C to stop, and roundtable license collect to pick it up later.")
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	deadline := time.Now().Add(2 * time.Hour)
+	for time.Now().Before(deadline) {
+		k, paid, err := sv.CollectOrder()
+		if err != nil {
+			var r *licence.Refusal
+			if errors.As(err, &r) {
+				return err
+			}
+			// The network blinked: keep waiting.
+		}
+		if paid {
+			sv.S.Audit(me.ID, "license-installed", k.Licensee+" "+k.ID, "cli")
+			fmt.Printf("\nPaid. Licence installed and active on this server: %s, %d people, until %s.\nThe key is also in your email.\n", k.Licensee, k.Seats, k.Expires)
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			fmt.Println("\nStopped waiting. Once you have paid: roundtable license collect")
+			return nil
+		case <-time.After(4 * time.Second):
+		}
+	}
+	return errors.New("still not paid after two hours; once you pay, run roundtable license collect")
 }
 
 // ---------- hooks ----------

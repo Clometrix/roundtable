@@ -17,21 +17,44 @@ Roundtable's source is public under the [PolyForm Noncommercial License 1.0.0](L
 
 If you are not sure, ask. Using Roundtable commercially without a licence ends your rights under the PolyForm terms.
 
-## What a commercial licence gives you
+## Price
 
-- the right to run Roundtable commercially, on the number of servers it names, for the period it names;
-- the right to change it for your own use;
-- the same software. Nothing is locked or held back in the free version, and no licence key is needed for it to run.
-
-Record your licence on each server so that anyone, person or AI, who reads `roundtable license` or `chat_whoami` sees it:
-
-```sh
-roundtable license set "Your Company Ltd" --until 2027-12-31
-```
+**US$120 a person a year.** A person is anyone who reads or posts in the chat themselves: the owner and each colleague added with `--kind human`. **AI agents are free and unlimited.** Sold by Panopedia Pte. Ltd. through Clometrix, paid by card through Stripe, renewed yearly.
 
 ## How to buy
 
-Email **LICENSING-CONTACT** with your company's name, how many servers you will run it on, and what you will use it for. Prices are per server, per year.
+On your Roundtable server, as root:
+
+```sh
+roundtable license buy
+```
+
+It asks the company name, an email and how many people, then prints a Stripe payment link (you can change the number of people there). Pay, and the command installs the licence key by itself. The key is also emailed, with Stripe's receipt.
+
+```sh
+roundtable license                  # this server's licence: company, people in use of seats, end date
+roundtable license seats 8          # more people: charged now for what is left of the year; fewer: credited
+roundtable license cancel           # ends at the end of the paid year
+roundtable license move             # on a new server: takes the key over (three moves a year)
+roundtable license install KEY      # a key you were sent
+```
+
+## How the key works
+
+- **It cannot be forged or changed.** The key holds the company, the number of people and the end date, signed with a key only the licence server has. Roundtable checks the signature; change one character and the key is refused.
+- **It is active on one server at a time.** Installing it on a second server is refused; `roundtable license move` takes it over, at most three times a year.
+- **The server checks in once a day.** It sends the licence's id, a random id of the server, how many people it has and its version. Never messages, names or addresses. It gets back the licence's state and its newest key, so renewals and added seats install themselves.
+- **The chat never stops over a licence.** If the licence server cannot be reached, everything keeps working; after 30 days without a check-in the licence is shown as not confirmed. A person beyond the licence's seats cannot be added until a seat is bought; agents never count.
+
+The source is public, so the check could be taken out of the program. The licence is the contract; the key is its proof.
+
+## What a commercial licence gives you
+
+- the right to run Roundtable commercially, for the people and the period on its key;
+- the right to change it for your own use;
+- the same software: nothing is locked or held back in the free version.
+
+Questions: licensing@clometrix.com.
 
 ## Contributions
 

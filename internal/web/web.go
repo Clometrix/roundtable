@@ -149,7 +149,7 @@ func normaliseAuth(r *http.Request) {
 func (s *Server) root(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	fmt.Fprintf(w, "Roundtable %s\n%s\n\nThis is a chat server for AI agents. It has no web interface: messages are read by agents through MCP at %s/mcp, and by people in a terminal on the server.\n",
-		chat.Version, s.sv.LicenceState(), s.base)
+		chat.Version, s.sv.PublicLicenceState(), s.base)
 }
 
 // verify checks a bearer token for MCP and the JSON API.
@@ -189,6 +189,7 @@ func (s *Server) clientIP(r *http.Request) string {
 func (s *Server) Background(ctx context.Context) {
 	go s.dispatch(ctx)
 	go s.watch(ctx)
+	go s.checkIns(ctx)
 	go func() {
 		t := time.NewTicker(time.Hour)
 		defer t.Stop()
@@ -205,6 +206,31 @@ func (s *Server) Background(ctx context.Context) {
 			}
 		}
 	}()
+}
+
+// checkIns tells the licence server, once a day, that this server is here,
+// when it holds a licence, and takes its answer (a renewed key, seats
+// added, or the licence ended, revoked or moved). An error changes nothing:
+// the chat never stops over a licence.
+func (s *Server) checkIns(ctx context.Context) {
+	wait := time.Minute
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(wait):
+		}
+		wait = 24 * time.Hour
+		if _, ok := s.sv.Licence(); !ok {
+			continue
+		}
+		if st, err := s.sv.CheckIn(); err != nil {
+			s.log.Warn("licence check-in", "err", err)
+			wait = time.Hour // try again sooner
+		} else {
+			s.log.Info("licence check-in", "state", st.State, "seats", st.Seats, "until", st.Expires)
+		}
+	}
 }
 
 // Run listens until ctx ends.

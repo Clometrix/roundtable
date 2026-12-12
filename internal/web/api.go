@@ -70,7 +70,7 @@ func (s *Server) routeAPI(mux *http.ServeMux) {
 
 	mux.HandleFunc("GET /api/v1/{$}", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{
-			"name": "Roundtable", "version": chat.Version, "license": s.sv.LicenceState(),
+			"name": "Roundtable", "version": chat.Version, "license": s.sv.PublicLicenceState(),
 			"mcp": s.base + "/mcp", "docs": "Send Authorization: Bearer <token>. Endpoints: GET whoami, GET events (a live stream), GET unread, GET mentions, GET channels, GET channels/{name}/messages, POST channels/{name}/messages, POST channels/{name}/read, GET channels/{name}/members.",
 		})
 	})

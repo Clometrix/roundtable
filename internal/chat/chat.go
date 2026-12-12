@@ -271,19 +271,6 @@ type Whoami struct {
 	Channels []ChannelInfo `json:"channels"`
 }
 
-// LicenceState is the licence line for this install: the standing sentence,
-// plus the commercial licensee when the owner has recorded one.
-func (sv *Service) LicenceState() string {
-	if who := sv.S.Setting("licensee", ""); who != "" {
-		until := sv.S.Setting("licensee_until", "")
-		if until != "" {
-			return fmt.Sprintf("%s This install: commercial licence for %s, until %s.", Licence, who, until)
-		}
-		return fmt.Sprintf("%s This install: commercial licence for %s.", Licence, who)
-	}
-	return Licence
-}
-
 // WhoAmI answers chat_whoami.
 func (sv *Service) WhoAmI(c Caller) (Whoami, error) {
 	chans, err := sv.Channels(c)
