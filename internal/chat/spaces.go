@@ -47,8 +47,10 @@ func (sv *Service) NewPerson(name, kind string, by int64) (store.Member, store.S
 var slugRe = regexp.MustCompile(`[^a-z0-9_.-]+`)
 
 // agentName makes a free member name from what an agent asked for.
-// agentSlug is the name an agent asking for want is given, before any
-// number is added to keep it unique.
+// AgentSlug is the name an agent asking for want is given, before any
+// number is added to keep it unique: "Claude Desktop" is claude-desktop.
+func AgentSlug(want string) string { return agentSlug(want) }
+
 func agentSlug(want string) string {
 	base := strings.Trim(slugRe.ReplaceAllString(strings.ToLower(strings.TrimSpace(want)), "-"), "-.")
 	if len(base) > 34 {

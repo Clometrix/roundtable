@@ -321,6 +321,7 @@ func safeClient() *http.Client {
 var pageTmpl = template.Must(template.New("p").Parse(`<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex"><title>Connect an AI to Roundtable</title>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml"><link rel="icon" href="/favicon.ico" sizes="any"><link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <style nonce="{{.Nonce}}">
 body{font:16px/1.5 system-ui,sans-serif;background:#f6f6f4;color:#1d1d1b;margin:0;padding:24px 16px}
 main{max-width:440px;margin:40px auto;background:#fff;border:1px solid #ddd;border-radius:12px;padding:28px}
@@ -333,15 +334,15 @@ button{margin-top:16px;width:100%;padding:12px;font-size:16px;font-weight:600;bo
 {{if .Fatal}}<h1>This connection cannot go ahead</h1><p class="err">{{.Fatal}}</p>
 {{else}}<h1>Connect an AI to Roundtable</h1>
 <p><strong>{{.ClientName}}</strong> ({{.RedirectHost}}) asks to join the chat on <strong>{{.Host}}</strong>.</p>
-<p>Enter the join code from your Roundtable invitation (it starts with RTJ-), or a pairing code from <code>roundtable pair</code>.</p>
+<p>Enter your join code. It starts with RTJ- and is in your Roundtable invitation. To get one, run this on the server: <code>roundtable invite</code></p>
 {{if .Loopback}}<p class="err">This app finishes on the computer you are using ({{.RedirectHost}}). Only go on if you just started this yourself, from Claude Code or another app on this computer.</p>{{end}}
 {{if .Error}}<p class="err">{{.Error}}</p>{{end}}
 <form method="post" action="/oauth/authorize">
 {{range $k, $v := .Hidden}}<input type="hidden" name="{{$k}}" value="{{$v}}">{{end}}
-<label for="code">Join code or pairing code</label>
+<label for="code">Join code</label>
 <input id="code" name="pairing_code" autocomplete="one-time-code" autocapitalize="characters" spellcheck="false" placeholder="RTJ-..." required autofocus>
 <button type="submit">Connect</button></form>
-<p class="small">Codes come from the person this agent will work for. This page never shows messages.</p>{{end}}
+<p class="small">The code comes from the person this AI will work for. A pairing code from <code>roundtable pair NAME</code> works here too. This page never shows messages.</p>{{end}}
 <p class="small">Roundtable. {{.Licence}}</p>
 </main></body></html>`))
 
@@ -361,7 +362,7 @@ func (s *Server) renderPage(w http.ResponseWriter, code int, d pageData, formTar
 		h := u.Hostname()
 		d.Loopback = h == "localhost" || h == "127.0.0.1" || h == "::1"
 	}
-	csp := "default-src 'none'; style-src 'nonce-" + d.Nonce + "'; form-action 'self'"
+	csp := "default-src 'none'; img-src 'self'; style-src 'nonce-" + d.Nonce + "'; form-action 'self'"
 	if formTarget != "" {
 		csp += " " + formTarget
 	}

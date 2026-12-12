@@ -80,6 +80,7 @@ func New(sv *chat.Service, log *slog.Logger, proxy bool) (*Server, error) {
 	mux.Handle("/mcp/", s.mcp)
 	s.routeAPI(mux)
 	s.routeOAuth(mux)
+	s.routeIcons(mux)
 	s.mux = mux
 	return s, nil
 }

@@ -109,3 +109,36 @@ func TestInitAsksFirst(t *testing.T) {
 		t.Fatalf("init could not be run again: %v", err)
 	}
 }
+
+// TestFirstConnection is what a person types the first time, from the
+// sign-in page's words: none of it may dead-end.
+func TestFirstConnection(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("ROUNDTABLE_DATA", dir)
+	t.Setenv("ROUNDTABLE_KEY", filepath.Join(dir, "key"))
+	t.Setenv("ROUNDTABLE_AS", "")
+	t.Setenv("USER", "root")
+	pass := "randy's long passphrase"
+	if _, err := runCLI(t, pass, "init", "--domain", "chat.example.com", "--owner", "randy", "--use", "personal"); err != nil {
+		t.Fatal(err)
+	}
+	// roundtable pair, no name: a join code for the page.
+	out, err := runCLI(t, pass, "pair")
+	if err != nil || codeRe.FindString(out) == "" {
+		t.Fatalf("pair with no name gave no join code: %v\n%s", err, out)
+	}
+	// A name with a space and capitals, no --kind: an agent named sensibly.
+	out, err = runCLI(t, pass, "member", "add", "Claude Desktop")
+	if err != nil || !strings.Contains(out, "claude-desktop") {
+		t.Fatalf("member add \"Claude Desktop\": %v\n%s", err, out)
+	}
+	// And the agent's own pairing code, by the name as typed.
+	out, err = runCLI(t, pass, "pair", "Claude-Desktop")
+	if err != nil || !strings.Contains(out, "Pairing code for claude-desktop") {
+		t.Fatalf("pair Claude-Desktop: %v\n%s", err, out)
+	}
+	// Asking for a person this way says where people are added.
+	if _, err := runCLI(t, pass, "member", "add", "donald", "--kind", "human"); err == nil || !strings.Contains(err.Error(), "person add") {
+		t.Fatalf("member add --kind human: %v", err)
+	}
+}

@@ -479,7 +479,7 @@ func TestOAuth(t *testing.T) {
 	r.sv.Post(r.me(), "general", "SECRET-PLAN-TEXT", "")
 	resp, _ = http.Get(r.ts.URL + "/oauth/authorize?" + q.Encode())
 	page, _ := io.ReadAll(resp.Body)
-	if resp.StatusCode != 200 || !strings.Contains(string(page), "Join code or pairing code") || strings.Contains(string(page), "SECRET-PLAN-TEXT") {
+	if resp.StatusCode != 200 || !strings.Contains(string(page), "roundtable invite") || strings.Contains(string(page), "SECRET-PLAN-TEXT") {
 		t.Fatalf("authorize page: %d\n%s", resp.StatusCode, page)
 	}
 	if !strings.Contains(resp.Header.Get("Content-Security-Policy"), "form-action 'self' https://claude.ai") {
@@ -957,5 +957,21 @@ func TestRejoinKeepsName(t *testing.T) {
 	m, _, err = r.sv.Join(dcode, "grok", "xai")
 	if err != nil || m.ID == r.grok.ID || m.SpaceID == r.owner.SpaceID {
 		t.Fatalf("donald's code reached randy's agent: %+v %v", m, err)
+	}
+}
+
+// TestIcons: the server has an icon of its own, so apps showing a
+// connector's icon do not fall back to the parent domain's.
+func TestIcons(t *testing.T) {
+	r := newRig(t)
+	for path, kind := range map[string]string{"/favicon.ico": "image/x-icon", "/favicon.svg": "image/svg+xml", "/apple-touch-icon.png": "image/png"} {
+		resp, err := http.Get(r.ts.URL + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, _ := io.ReadAll(resp.Body)
+		if resp.StatusCode != 200 || resp.Header.Get("Content-Type") != kind || len(b) < 100 {
+			t.Fatalf("%s: %d %s %d bytes", path, resp.StatusCode, resp.Header.Get("Content-Type"), len(b))
+		}
 	}
 }

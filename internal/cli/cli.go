@@ -108,11 +108,11 @@ People (each a seat, each with a private space nobody else can read)
 
 Agents (free, unlimited; each belongs to one person's space)
   Agents join by themselves with a join code. Or, by hand:
-  roundtable member add NAME --kind agent [--for PERSON] [--maker anthropic|xai|openai|google|other]
+  roundtable member add NAME [--for PERSON] [--maker anthropic|xai|openai|google|other]
   roundtable member list | revoke NAME | restore NAME
   roundtable token new NAME [--read-only] [--label TEXT]     a token, locked to the space with its person's passphrase
   roundtable token list NAME | revoke ID
-  roundtable pair NAME [--read-only]                          a one-use code for claude.ai or ChatGPT sign-in
+  roundtable pair [NAME] [--read-only]                        a code for the claude.ai or ChatGPT sign-in page (no NAME: a join code)
 
 Events (wake an agent the moment something happens for it)
   roundtable hook add NAME URL [--on mention|message] [--with-text]   the server POSTs each event, signed, to URL (asks the person's passphrase)
@@ -549,16 +549,20 @@ func cmdMember(st *store.Store, c chat.Caller, a args) error {
 	var err error
 	switch a.word(1) {
 	case "add":
-		name := strings.ToLower(a.word(2))
+		// Most agents join by themselves with a join code; this is the
+		// by-hand way. The name is made usable rather than refused
+		// ("Claude Desktop" becomes claude-desktop), and agent is the only
+		// kind added here.
+		name := chat.AgentSlug(strings.Join(a.words[2:], " "))
 		if !chat.ValidName(name) {
-			return errors.New("give a name: lower-case letters, digits, dot, dash or underscore, up to 40")
+			return errors.New("give the agent a name: roundtable member add claude-desktop\n(Or skip this: run roundtable invite and give the agent the join code; it adds itself.)")
 		}
-		kind := a.get("kind", "")
-		if kind == "human" {
+		kind := a.get("kind", "agent")
+		if kind == "human" || kind == "person" {
 			return fmt.Errorf("people are added with: roundtable person add %s", name)
 		}
 		if kind != "agent" {
-			return errors.New("say --kind agent (people are added with roundtable person add)")
+			return errors.New("--kind is agent (people are added with roundtable person add)")
 		}
 		maker := strings.ToLower(a.get("maker", ""))
 		if !makers[maker] {
@@ -604,7 +608,7 @@ func cmdMember(st *store.Store, c chat.Caller, a args) error {
 		}
 		return nil
 	case "revoke":
-		m, err := st.MemberByName(a.word(2))
+		m, err := st.MemberByName(chat.AgentSlug(a.word(2)))
 		if err != nil {
 			return fmt.Errorf("no member %q", a.word(2))
 		}
@@ -618,7 +622,7 @@ func cmdMember(st *store.Store, c chat.Caller, a args) error {
 		fmt.Printf("%s is revoked: every token and sign-in it held stopped working now.\n", m.Name)
 		return nil
 	case "restore":
-		m, err := st.MemberByName(a.word(2))
+		m, err := st.MemberByName(chat.AgentSlug(a.word(2)))
 		if err != nil {
 			return fmt.Errorf("no member %q", a.word(2))
 		}
@@ -647,7 +651,7 @@ func scopeOf(a args) string {
 func cmdToken(st *store.Store, c chat.Caller, a args) error {
 	switch a.word(1) {
 	case "new":
-		m, err := st.MemberByName(a.word(2))
+		m, err := st.MemberByName(chat.AgentSlug(a.word(2)))
 		if err != nil || m.Revoked != 0 {
 			return fmt.Errorf("no live member %q", a.word(2))
 		}
@@ -669,7 +673,7 @@ func cmdToken(st *store.Store, c chat.Caller, a args) error {
 		fmt.Printf("Connect with: %s/mcp and the header  Authorization: Bearer <token>\n", st.Setting("public_url", ""))
 		return nil
 	case "list":
-		m, err := st.MemberByName(a.word(2))
+		m, err := st.MemberByName(chat.AgentSlug(a.word(2)))
 		if err != nil {
 			return fmt.Errorf("no member %q", a.word(2))
 		}
@@ -707,9 +711,24 @@ func cmdToken(st *store.Store, c chat.Caller, a args) error {
 }
 
 func cmdPair(st *store.Store, c chat.Caller, a args) error {
-	m, err := st.MemberByName(a.word(1))
+	// With no name, the person wants a code for the sign-in page: a join
+	// code, which brings the app in as a new agent of theirs.
+	if a.word(1) == "" {
+		key, err := unlock(st, c.Member)
+		if err != nil {
+			return err
+		}
+		c.Key = key
+		code, _, err := chat.New(st).NewInvite(c)
+		if err != nil {
+			return err
+		}
+		fmt.Printf("Join code for the sign-in page (it brings the app in as a new agent of %s's):\n\n    %s\n\nIt works for 7 days, for as many of your agents as you give it to.\n", c.Member.Name, code)
+		return nil
+	}
+	m, err := st.MemberByName(chat.AgentSlug(a.word(1)))
 	if err != nil || m.Revoked != 0 {
-		return fmt.Errorf("no live member %q; add it first with roundtable member add", a.word(1))
+		return fmt.Errorf("no agent %q. For an app connecting for the first time, run roundtable invite (or roundtable pair with no name) and enter that join code on the sign-in page", a.word(1))
 	}
 	person, err := personOf(st, m)
 	if err != nil {
@@ -1244,7 +1263,7 @@ func licenseWait(sv *chat.Service, me store.Member) error {
 func cmdHook(st *store.Store, c chat.Caller, a args) error {
 	switch a.word(1) {
 	case "add":
-		m, err := st.MemberByName(a.word(2))
+		m, err := st.MemberByName(chat.AgentSlug(a.word(2)))
 		if err != nil || m.Revoked != 0 {
 			return fmt.Errorf("no live member %q", a.word(2))
 		}
