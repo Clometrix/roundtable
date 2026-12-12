@@ -52,6 +52,8 @@ type Server struct {
 	mcp    http.Handler
 	mux    *http.ServeMux
 	fetchc *http.Client // fetches client metadata documents
+	hookc  *http.Client // calls hooks
+	hub    *hub         // open event streams
 }
 
 // New builds the server's handlers.
@@ -60,7 +62,7 @@ func New(sv *chat.Service, log *slog.Logger, proxy bool) (*Server, error) {
 	if !strings.HasPrefix(base, "https://") {
 		return nil, errors.New("public_url must start with https:// (set it with `roundtable config set public_url https://your.domain`)")
 	}
-	s := &Server{sv: sv, st: sv.S, log: log, base: base, proxy: proxy, oauth: newOAuthState(), fetchc: safeClient()}
+	s := &Server{sv: sv, st: sv.S, log: log, base: base, proxy: proxy, oauth: newOAuthState(), fetchc: safeClient(), hookc: hookClient(), hub: newHub()}
 	sv.SetLimits(sv.S.SettingInt("reads_per_min", 60), sv.S.SettingInt("posts_per_min", 20))
 
 	mcpSrv := mcpserver.New(sv, log)
@@ -158,8 +160,11 @@ func (s *Server) clientIP(r *http.Request) string {
 	return host
 }
 
-// Run listens until ctx ends. It also sweeps retention once an hour.
-func (s *Server) Run(ctx context.Context, cfg Config) error {
+// Background starts the work that runs beside the listener: sending hook
+// calls, feeding event streams, and sweeping retention once an hour.
+func (s *Server) Background(ctx context.Context) {
+	go s.dispatch(ctx)
+	go s.watch(ctx)
 	go func() {
 		t := time.NewTicker(time.Hour)
 		defer t.Stop()
@@ -176,6 +181,11 @@ func (s *Server) Run(ctx context.Context, cfg Config) error {
 			}
 		}
 	}()
+}
+
+// Run listens until ctx ends.
+func (s *Server) Run(ctx context.Context, cfg Config) error {
+	s.Background(ctx)
 
 	tlsCfg := &tls.Config{MinVersion: tls.VersionTLS13}
 	srv := &http.Server{

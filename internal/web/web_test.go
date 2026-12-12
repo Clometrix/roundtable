@@ -4,6 +4,7 @@
 package web
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/sha256"
@@ -17,7 +18,9 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -71,6 +74,9 @@ func newRig(t *testing.T) *rig {
 		t.Fatal(err)
 	}
 	h = srv
+	bg, stop := context.WithCancel(context.Background())
+	t.Cleanup(stop)
+	srv.Background(bg)
 	return r
 }
 
@@ -494,5 +500,131 @@ func TestJSONAPI(t *testing.T) {
 	b, _ := io.ReadAll(resp.Body)
 	if !strings.Contains(string(b), chat.Licence) || !strings.Contains(string(b), "no web interface") {
 		t.Fatalf("root: %s", b)
+	}
+}
+
+func TestHooks(t *testing.T) {
+	r := newRig(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var mu sync.Mutex
+	type got struct {
+		sig, event string
+		body       []byte
+	}
+	var calls []got
+	fail := 1 // the first call answers 500, to test the retry
+	recv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, q *http.Request) {
+		b, _ := io.ReadAll(q.Body)
+		mu.Lock()
+		defer mu.Unlock()
+		if fail > 0 {
+			fail--
+			w.WriteHeader(500)
+			return
+		}
+		calls = append(calls, got{q.Header.Get("X-Roundtable-Signature"), q.Header.Get("X-Roundtable-Event"), b})
+	}))
+	defer recv.Close()
+	retryAfter = []time.Duration{100 * time.Millisecond}
+
+	mentionHook, secret, err := r.st.AddHook(r.claude.ID, recv.URL+"/claude", "mention", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.st.AddHook(r.grok.ID, recv.URL+"/grok", "message", true)
+	srvBackground(r, ctx) // a second dispatcher on the same database must not double-send
+
+	owner := chat.Caller{Member: r.owner, Scope: "rw", Via: "cli"}
+	r.sv.Post(owner, "general", "plain status line", "")     // grok (every message) only
+	r.sv.Post(owner, "general", "@claude please review", "") // both
+	cs := r.session(r.token(r.claude, "rw"))
+	call(t, cs, "chat_post", map[string]any{"channel": "general", "text": "reviewing @randy"}) // grok; not claude's own
+
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		mu.Lock()
+		n := len(calls)
+		mu.Unlock()
+		if n >= 4 {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(calls) != 4 {
+		t.Fatalf("want 4 calls (3 for grok, 1 for claude), got %d", len(calls))
+	}
+	var claudeCalls []got
+	for _, c := range calls {
+		var e chat.Event
+		json.Unmarshal(c.body, &e)
+		if e.License != chat.Licence {
+			t.Fatal("event without licence")
+		}
+		if e.Member == "claude" {
+			claudeCalls = append(claudeCalls, c)
+			if e.Event != "mention" || e.Text != "" || c.event != "mention" {
+				t.Fatalf("claude's event: %+v", e)
+			}
+			// Check the signature as a receiver would.
+			parts := strings.Split(c.sig, ",")
+			ts, _ := strconv.ParseInt(strings.TrimPrefix(parts[0], "t="), 10, 64)
+			if Sign(secret, ts, c.body) != c.sig {
+				t.Fatal("signature does not verify")
+			}
+			if Sign("wrong", ts, c.body) == c.sig {
+				t.Fatal("signature verifies with the wrong secret")
+			}
+		} else if e.Text == "" {
+			t.Fatalf("grok's hook asked for text: %+v", e)
+		}
+	}
+	if len(claudeCalls) != 1 {
+		t.Fatalf("claude's mention-only hook fired %d times", len(claudeCalls))
+	}
+	h, _ := r.st.HookByID(mentionHook.ID)
+	_ = h
+}
+
+func srvBackground(r *rig, ctx context.Context) {
+	srv, err := New(r.sv, slog.New(slog.NewTextHandler(io.Discard, nil)), true)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	srv.Background(ctx)
+}
+
+func TestEventStream(t *testing.T) {
+	r := newRig(t)
+	tok := r.token(r.claude, "rw")
+	req, _ := http.NewRequest("GET", r.ts.URL+"/api/v1/events", nil)
+	req.Header.Set("Authorization", "Bearer "+tok)
+	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+	defer cancel()
+	resp, err := http.DefaultClient.Do(req.WithContext(ctx))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.Header.Get("Content-Type") != "text/event-stream" {
+		t.Fatalf("content type %q", resp.Header.Get("Content-Type"))
+	}
+	go func() {
+		time.Sleep(300 * time.Millisecond)
+		r.sv.Post(chat.Caller{Member: r.owner, Scope: "rw", Via: "cli"}, "general", "@claude wake up", "")
+	}()
+	sc := bufio.NewScanner(resp.Body)
+	var lines []string
+	for sc.Scan() {
+		lines = append(lines, sc.Text())
+		if strings.HasPrefix(sc.Text(), "data: ") && strings.Contains(sc.Text(), "wake up") {
+			break
+		}
+	}
+	all := strings.Join(lines, "\n")
+	if !strings.Contains(all, "event: ready") || !strings.Contains(all, "event: mention") || !strings.Contains(all, `"text":"@claude wake up"`) {
+		t.Fatalf("stream:\n%s", all)
 	}
 }

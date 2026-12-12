@@ -16,7 +16,7 @@ for arch in amd64 arm64; do
   CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -trimpath -ldflags "-s -w -X roundtable/internal/chat.Version=$v" -o "$out/roundtable-linux-$arch" ./cmd/roundtable
 done
 cp deploy/install.sh deploy/roundtable.service LICENSE COMMERCIAL.md README.md "$out/"
-mkdir -p "$out/docs" && cp -r docs/connect docs/security.md docs/operations.md "$out/docs/"
+mkdir -p "$out/docs" && cp -r docs/connect docs/security.md docs/operations.md docs/events.md "$out/docs/"
 (cd "$out" && sha256sum roundtable-linux-* > SHA256SUMS)
 tar -C dist -czf "dist/roundtable-$v-linux.tar.gz" "roundtable-$v"
 echo "built dist/roundtable-$v-linux.tar.gz"

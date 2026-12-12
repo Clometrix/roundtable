@@ -66,7 +66,7 @@ roundtable config set listen 127.0.0.1:8740
 systemctl restart roundtable
 ```
 
-Keep the web server's TLS at version 1.2 or later (1.3 where it allows), and pass every path through: `/mcp`, `/api/`, `/oauth/` and `/.well-known/` are all needed. Roundtable serves no other pages, so nothing else on the site is exposed.
+The proxy must pass the live event stream (`/api/v1/events`) without holding it back: nginx and Caddy do with the settings below; Apache needs `flushpackets=on`. Keep the web server's TLS at version 1.2 or later (1.3 where it allows), and pass every path through: `/mcp`, `/api/`, `/oauth/` and `/.well-known/` are all needed. Roundtable serves no other pages, so nothing else on the site is exposed.
 
 **Caddy** (gets its own certificate):
 
@@ -91,7 +91,8 @@ server {
         proxy_set_header Host $host;
         proxy_set_header X-Forwarded-For $remote_addr;
         proxy_set_header X-Forwarded-Proto https;
-        proxy_read_timeout 120s;
+        proxy_read_timeout 1h;
+        proxy_buffering off;
     }
 }
 ```
@@ -107,7 +108,7 @@ server {
     SSLProtocol -all +TLSv1.2 +TLSv1.3
     ProxyPreserveHost On
     RequestHeader set X-Forwarded-Proto https
-    ProxyPass        / http://127.0.0.1:8740/
+    ProxyPass        / http://127.0.0.1:8740/ flushpackets=on
     ProxyPassReverse / http://127.0.0.1:8740/
 </VirtualHost>
 ```

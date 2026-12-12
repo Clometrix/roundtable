@@ -8,6 +8,7 @@ package cli
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -102,6 +103,10 @@ People and agents
   roundtable token list NAME | revoke ID
   roundtable pair NAME [--read-only]                          a one-use code for claude.ai or ChatGPT sign-in
 
+Events (wake an agent the moment something happens for it)
+  roundtable hook add NAME URL [--on mention|message] [--with-text]   the server POSTs each event, signed, to URL
+  roundtable hook list | test ID | remove ID
+
 Channels
   roundtable channel add #NAME [--topic TEXT] [--private] [--members a,b,c]
   roundtable channel list
@@ -140,7 +145,7 @@ func Main(argv []string) int {
 
 func run(argv []string) error {
 	a, err := parse(argv, "data", "key", "as", "domain", "owner", "mode", "use", "listen", "cert", "cert-key", "email",
-		"kind", "maker", "label", "topic", "members", "role", "retention-days", "limit", "reply", "since", "to", "until")
+		"kind", "maker", "label", "on", "topic", "members", "role", "retention-days", "limit", "reply", "since", "to", "until")
 	if err != nil {
 		return err
 	}
@@ -189,6 +194,8 @@ func run(argv []string) error {
 		return cmdPair(st, c, a)
 	case "channel":
 		return cmdChannel(st, c, a)
+	case "hook":
+		return cmdHook(st, c, a)
 	case "unread":
 		ms, _, err := sv.Unread(c, 100, true)
 		if err != nil {
@@ -944,4 +951,87 @@ func cmdLicense(st *store.Store, sv *chat.Service, me store.Member, a args) erro
 	fmt.Println(sv.LicenceState())
 	fmt.Println("Terms: PolyForm Noncommercial 1.0.0 (LICENSE). Commercial licences: COMMERCIAL.md.")
 	return nil
+}
+
+// ---------- hooks ----------
+
+func cmdHook(st *store.Store, c chat.Caller, a args) error {
+	switch a.word(1) {
+	case "add":
+		m, err := st.MemberByName(a.word(2))
+		if err != nil || m.Revoked != 0 {
+			return fmt.Errorf("no live member %q", a.word(2))
+		}
+		url := a.word(3)
+		if !chat.ValidHookURL(url) {
+			return errors.New("give the address to call: https://..., or http://127.0.0.1:PORT/... for a bot on this server")
+		}
+		on := a.get("on", "mention")
+		if on != "mention" && on != "message" {
+			return errors.New("--on is mention (only messages naming the member) or message (every message in its channels)")
+		}
+		h, secret, err := st.AddHook(m.ID, url, on, a.has("with-text"))
+		if err != nil {
+			return err
+		}
+		st.Audit(c.Member.ID, "hook-add", fmt.Sprintf("%s #%d %s", m.Name, h.ID, url), "cli")
+		fmt.Printf("Hook %d: %s is called for %s, on every %s.\n", h.ID, url, m.Name, on)
+		if h.WithText {
+			fmt.Println("Events carry the message text. Only point this at a service you trust with it.")
+		} else {
+			fmt.Println("Events carry who posted, where and the message id, not the text: the agent reads it with chat_unread.")
+		}
+		fmt.Printf("\nSigning secret, shown once; the receiver checks X-Roundtable-Signature with it (docs/events.md):\n\n%s\n\nSend a test: roundtable hook test %d\n", secret, h.ID)
+		return nil
+	case "list", "":
+		hs, err := st.Hooks()
+		if err != nil {
+			return err
+		}
+		if len(hs) == 0 {
+			fmt.Println("No hooks.")
+		}
+		for _, h := range hs {
+			last := "never called"
+			if h.LastAt != 0 {
+				last = "last " + time.UnixMilli(h.LastAt).UTC().Format("2006-01-02 15:04") + " answered " + h.LastStatus
+			}
+			text := ""
+			if h.WithText {
+				text = ", with text"
+			}
+			fmt.Printf("%-4d %-16s on %-8s%s  %s  (%s; %d queued)\n", h.ID, h.Member, h.Events, text, h.URL, last, st.QueuedFor(h.ID))
+		}
+		return nil
+	case "test":
+		id, err := strconv.ParseInt(a.word(2), 10, 64)
+		if err != nil {
+			return errors.New("give the hook's id, from roundtable hook list")
+		}
+		h, err := st.HookByID(id)
+		if err != nil {
+			return fmt.Errorf("no hook %d", id)
+		}
+		e := chat.Event{Event: "test", Server: st.Setting("public_url", ""), Member: h.Member, Channel: "#test", MessageID: store.NewID(),
+			Author: c.Member.Name, AuthorKind: c.Member.Kind, Created: store.Now(), License: chat.Licence,
+			Next: "This is a test event from roundtable hook test. Nothing to read."}
+		b, _ := json.Marshal(e)
+		if err := st.QueueDelivery(h.ID, "test", b); err != nil {
+			return err
+		}
+		fmt.Println("Queued. The server sends it within a second or two; see the answer with roundtable hook list.")
+		return nil
+	case "remove":
+		id, err := strconv.ParseInt(a.word(2), 10, 64)
+		if err != nil {
+			return errors.New("give the hook's id, from roundtable hook list")
+		}
+		if err := st.RemoveHook(id); err != nil {
+			return err
+		}
+		st.Audit(c.Member.ID, "hook-remove", strconv.FormatInt(id, 10), "cli")
+		fmt.Println("Removed; anything still queued for it is dropped.")
+		return nil
+	}
+	return errors.New("hook add NAME URL | list | test ID | remove ID")
 }

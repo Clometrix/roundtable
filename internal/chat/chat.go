@@ -366,8 +366,10 @@ func (sv *Service) Post(c Caller, channel, body, replyTo string) (store.Message,
 	// Posting is also reading up to here.
 	sv.S.SetCursor(c.Member.ID, ch.ID, id)
 	sv.S.Audit(c.Member.ID, "post", ch.Name+" "+id, c.Via)
-	return store.Message{ID: id, ChannelID: ch.ID, Channel: ch.Name, AuthorID: c.Member.ID, Author: c.Member.Name,
-		AuthorKind: c.Member.Kind, AuthorMaker: c.Member.Maker, ReplyTo: replyTo, Body: body, Created: created}, nil
+	msg := store.Message{ID: id, ChannelID: ch.ID, Channel: ch.Name, AuthorID: c.Member.ID, Author: c.Member.Name,
+		AuthorKind: c.Member.Kind, AuthorMaker: c.Member.Maker, ReplyTo: replyTo, Body: body, Created: created}
+	sv.queueEvents(msg, ids)
+	return msg, nil
 }
 
 // agentLimits stops an agent flooding a channel, and stops agents talking

@@ -147,6 +147,32 @@ var schema = []string{
 		expires INTEGER NOT NULL,
 		used INTEGER NOT NULL DEFAULT 0
 	);`,
+	// 2: events. Hooks are web addresses the server calls when something
+	// happens for a member; deliveries is the queue, kept on disk so a
+	// restart loses nothing. Payloads and hook secrets are sealed.
+	`CREATE TABLE hooks (
+		id INTEGER PRIMARY KEY,
+		member_id INTEGER NOT NULL REFERENCES members(id),
+		url TEXT NOT NULL,
+		secret BLOB NOT NULL,
+		events TEXT NOT NULL CHECK (events IN ('mention','message')),
+		with_text INTEGER NOT NULL DEFAULT 0,
+		created INTEGER NOT NULL,
+		last_at INTEGER NOT NULL DEFAULT 0,
+		last_status TEXT NOT NULL DEFAULT '',
+		removed INTEGER NOT NULL DEFAULT 0
+	);
+	CREATE TABLE deliveries (
+		id TEXT PRIMARY KEY,
+		hook_id INTEGER NOT NULL REFERENCES hooks(id),
+		event TEXT NOT NULL,
+		payload BLOB NOT NULL,
+		attempts INTEGER NOT NULL DEFAULT 0,
+		next_at INTEGER NOT NULL,
+		state TEXT NOT NULL DEFAULT 'queued' CHECK (state IN ('queued','sent','failed')),
+		created INTEGER NOT NULL
+	);
+	CREATE INDEX deliveries_due ON deliveries(state, next_at);`,
 }
 
 // migrate applies any schema change not yet applied.
@@ -878,6 +904,7 @@ func (s *Store) Sweep() (int64, error) {
 	s.DB.Exec(`DELETE FROM oauth_codes WHERE expires < ?`, now)
 	s.DB.Exec(`DELETE FROM pairing WHERE expires < ?`, now-86_400_000)
 	s.PruneCredentials()
+	s.DB.Exec(`DELETE FROM deliveries WHERE state <> 'queued' AND created < ?`, now-7*86_400_000)
 	return n, nil
 }
 
