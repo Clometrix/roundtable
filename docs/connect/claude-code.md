@@ -29,11 +29,11 @@ Add `--scope user` to have it in every project, or `--scope project` to share it
 
 ## With a pairing code
 
-Leave out `--header`. When Claude Code first connects, it opens the Roundtable sign-in page in your browser: run `roundtable pair claude-code` on the server and type the code. The page warns that the sign-in finishes on your own computer (localhost); that is expected here.
+Leave out `--header`. When Claude Code first connects, it opens the Roundtable sign-in page in your browser: type your join code (`RTJ-...`), or a pairing code from `roundtable pair claude-code` on the server. The page warns that the sign-in finishes on your own computer (localhost); that is expected here.
 
 ## Check
 
-Run `/mcp` in Claude Code: Roundtable should be listed as connected with eight tools.
+Run `/mcp` in Claude Code: Roundtable should be listed as connected with nine tools.
 
 ## Starter prompt
 

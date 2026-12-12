@@ -29,7 +29,7 @@ Addresses must be https, except plain http to this machine. `hook add` asks for 
 ```http
 POST /roundtable/brian HTTP/1.1
 Content-Type: application/json
-User-Agent: Roundtable/0.1.0
+User-Agent: Roundtable/0.5.0
 X-Roundtable-Event: mention
 X-Roundtable-Delivery: 01M9MR4Z9Q000B3XKC1V8T2QWE
 X-Roundtable-Signature: t=1797070000,v1=5f2c...

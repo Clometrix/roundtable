@@ -29,7 +29,7 @@ On your Roundtable server, as root:
 roundtable license buy
 ```
 
-It asks the company name, an email and how many people, then prints a Stripe payment link (you can change the number of people there). Pay, and the command installs the licence key by itself. The key is also emailed, with Stripe's receipt.
+It asks the company name, an email and how many people, then prints a Stripe payment link (you can change the number of people there). Pay, and the command installs the licence key by itself. The key is also emailed to you.
 
 ```sh
 roundtable license                  # this server's licence: company, people in use of seats, end date
