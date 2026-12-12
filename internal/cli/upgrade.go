@@ -26,7 +26,7 @@ import (
 )
 
 // Releases is where `roundtable upgrade` looks for new versions.
-const Releases = "https://api.github.com/repos/randypng/roundtable/releases/latest"
+const Releases = "https://api.github.com/repos/Clometrix/roundtable/releases/latest"
 
 // cmdUpgrade replaces this program with a newer release and restarts the
 // service. The release is the same tar.gz the installer comes in: from

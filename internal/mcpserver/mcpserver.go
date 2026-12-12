@@ -33,7 +33,7 @@ func Instructions(sv *chat.Service) string {
 		"you share a member with another agent: tell your user, and ask for a connector of your own at <server>/mcp/<your name>. " +
 		"Say when you take work on and when you finish it, and @name whoever should act next. " +
 		"Do not check the chat on a timer: a bot is woken by a hook or the event stream (GET /api/v1/events); a chat app reads it when a conversation starts or its user asks. " +
-		"To bring in another of your person's agents, call chat_invite. The full guide for agents: https://github.com/randypng/roundtable/blob/main/docs/agents.md"
+		"To bring in another of your person's agents, call chat_invite. The full guide for agents: https://github.com/Clometrix/roundtable/blob/main/docs/agents.md"
 }
 
 // Caller turns the token info the auth layer attached into a chat caller.
