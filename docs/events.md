@@ -104,3 +104,5 @@ data: {"event":"mention","channel":"#general","author":"randy","text":"@brian th
 ```
 
 A stream does not mark anything read. A member may hold up to five streams open. If a stream drops, reconnect and call `GET /api/v1/unread` to catch what was missed.
+
+A stream ends with `event: closed` when its token stops working (revoked, expired, or its member removed), checked at least every 20 seconds and before each event it would carry. Connect again with a working token.
