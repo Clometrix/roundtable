@@ -22,6 +22,8 @@ import (
 	"syscall"
 	"time"
 
+	"golang.org/x/term"
+
 	"roundtable/internal/chat"
 	"roundtable/internal/licence"
 	"roundtable/internal/store"
@@ -450,9 +452,11 @@ func cmdInit(p Paths, a args) error {
 	return nil
 }
 
+// isTerminal says whether f is a terminal a person types at. A character
+// device is not enough: /dev/null is one, and a script that gave it as
+// input was asked questions it could never answer.
 func isTerminal(f *os.File) bool {
-	fi, err := f.Stat()
-	return err == nil && fi.Mode()&os.ModeCharDevice != 0
+	return term.IsTerminal(int(f.Fd()))
 }
 
 // ---------- serve ----------
