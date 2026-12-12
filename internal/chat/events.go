@@ -6,6 +6,7 @@ package chat
 import (
 	"encoding/json"
 	"net/url"
+	"regexp"
 
 	"roundtable/internal/store"
 )
@@ -55,6 +56,13 @@ func ValidHookURL(raw string) bool {
 	h := u.Hostname()
 	return u.Scheme == "http" && (h == "localhost" || h == "127.0.0.1" || h == "::1")
 }
+
+// RoutineURL is the shape of a Claude Code scheduled task's API trigger:
+// https://api.anthropic.com/v1/claude_code/routines/trig_.../fire
+var routineURL = regexp.MustCompile(`^https://api\.anthropic\.com/v1/claude_code/routines/trig_[A-Za-z0-9]+/fire$`)
+
+// IsRoutineURL says whether an address is a Claude Code scheduled task's API trigger.
+func IsRoutineURL(u string) bool { return routineURL.MatchString(u) }
 
 // queueEvents puts an event in the queue for every hook that wants this
 // message: the hooks of the channel's other members, mention-only hooks

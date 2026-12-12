@@ -116,6 +116,7 @@ Agents (free, unlimited; each belongs to one person's space)
 
 Events (wake an agent the moment something happens for it)
   roundtable hook add NAME URL [--on mention|message] [--with-text]   the server POSTs each event, signed, to URL (asks the person's passphrase)
+  roundtable hook add NAME FIRE-URL --claude-routine                 wakes a Claude agent: a Claude Code scheduled task's API trigger
   roundtable hook list | test ID | remove ID
 
 Channels (in a person's space; yours unless --for PERSON)
@@ -1309,9 +1310,45 @@ func cmdHook(st *store.Store, c chat.Caller, a args) error {
 		if _, err := unlock(st, person); err != nil {
 			return err
 		}
+		// --claude-routine: the address is a Claude Code scheduled task's API
+		// trigger, which wakes a Claude agent that cannot be called otherwise
+		// (one in claude.ai). Its token is asked for, never put on the line.
+		routine := a.has("claude-routine") || chat.IsRoutineURL(url)
+		var rtok string
+		if routine {
+			if !chat.IsRoutineURL(url) {
+				return errors.New("a Claude Code scheduled task's address looks like https://api.anthropic.com/v1/claude_code/routines/trig_.../fire: copy it from the task's API trigger")
+			}
+			if rtok = strings.TrimSpace(os.Getenv("ROUNDTABLE_HOOK_TOKEN")); rtok == "" {
+				if !isTerminal(os.Stdin) {
+					return errors.New("give the scheduled task's API token: run this in a terminal, or set ROUNDTABLE_HOOK_TOKEN")
+				}
+				fmt.Print("The scheduled task's API token (sk-ant-oat01-..., not shown as you paste): ")
+				b, err := term.ReadPassword(int(os.Stdin.Fd()))
+				fmt.Println()
+				if err != nil {
+					return err
+				}
+				rtok = strings.TrimSpace(string(b))
+			}
+			if !strings.HasPrefix(rtok, "sk-ant-") {
+				return errors.New("that is not a scheduled task's API token (they start sk-ant-oat01-)")
+			}
+		}
 		h, secret, err := st.AddHook(m.ID, url, on, a.has("with-text"))
 		if err != nil {
 			return err
+		}
+		if routine {
+			if err := st.SetHookCall(h, "claude-routine", rtok); err != nil {
+				st.RemoveHook(h.ID)
+				return err
+			}
+			st.Audit(c.Member.ID, "hook-add", fmt.Sprintf("%s #%d Claude scheduled task", m.Name, h.ID), "cli")
+			fmt.Printf("Hook %d: each %s for %s starts a run of the Claude scheduled task, which reads Roundtable through its connector.\n", h.ID, on, m.Name)
+			fmt.Println("The task's prompt must say to act on the Roundtable event it is given (docs/events.md). Each run uses your Claude plan; at most 30 an hour per task.")
+			fmt.Printf("Send a test: roundtable hook test %d\n", h.ID)
+			return nil
 		}
 		st.Audit(c.Member.ID, "hook-add", fmt.Sprintf("%s #%d %s", m.Name, h.ID, url), "cli")
 		fmt.Printf("Hook %d: %s is called for %s, on every %s.\n", h.ID, url, m.Name, on)
@@ -1338,6 +1375,9 @@ func cmdHook(st *store.Store, c chat.Caller, a args) error {
 			text := ""
 			if h.WithText {
 				text = ", with text"
+			}
+			if h.Format == "claude-routine" {
+				text += ", Claude scheduled task"
 			}
 			fmt.Printf("%-4d %-16s on %-8s%s  %s  (%s; %d queued)\n", h.ID, h.Member, h.Events, text, h.URL, last, st.QueuedFor(h.ID))
 		}

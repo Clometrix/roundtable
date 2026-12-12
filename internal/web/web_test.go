@@ -1052,3 +1052,50 @@ func TestNamedConnectors(t *testing.T) {
 		t.Fatalf("a resource on another server was taken: %d %s", resp.StatusCode, loc)
 	}
 }
+
+// TestRoutineHook: a hook in the claude-routine format calls the way a
+// Claude Code scheduled task's API trigger wants: its bearer token, an
+// anthropic-version, and the event as {"text": ...}.
+func TestRoutineHook(t *testing.T) {
+	r := newRig(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	type got struct {
+		auth, version string
+		body          map[string]string
+	}
+	calls := make(chan got, 4)
+	recv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, q *http.Request) {
+		var b map[string]string
+		json.NewDecoder(q.Body).Decode(&b)
+		calls <- got{q.Header.Get("Authorization"), q.Header.Get("anthropic-version"), b}
+		w.Write([]byte(`{"type":"routine_fire"}`))
+	}))
+	defer recv.Close()
+	h, _, err := r.st.AddHook(r.claude.ID, recv.URL+"/fire", "mention", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.st.SetHookCall(h, "claude-routine", "sk-ant-oat01-test"); err != nil {
+		t.Fatal(err)
+	}
+	srvBackground(r, ctx)
+	r.sv.Post(r.me(), "general", "@claude the deploy is waiting on you", "")
+	select {
+	case c := <-calls:
+		if c.auth != "Bearer sk-ant-oat01-test" || c.version == "" {
+			t.Fatalf("headers: %+v", c)
+		}
+		if !strings.Contains(c.body["text"], `"event":"mention"`) || !strings.Contains(c.body["text"], "chat_unread") {
+			t.Fatalf("text: %q", c.body["text"])
+		}
+		if strings.Contains(c.body["text"], "the deploy is waiting") {
+			t.Fatal("the message's words went out without --with-text")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the scheduled task was never called")
+	}
+	if !chat.IsRoutineURL("https://api.anthropic.com/v1/claude_code/routines/trig_01ABCdef/fire") || chat.IsRoutineURL("https://evil.example/v1/claude_code/routines/trig_1/fire") {
+		t.Fatal("routine address check")
+	}
+}

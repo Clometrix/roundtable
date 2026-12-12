@@ -17,12 +17,41 @@ type Hook struct {
 	URL        string
 	Events     string // mention: only messages naming the member; message: every message in its channels
 	WithText   bool   // include the message text in the event
+	Format     string // roundtable: the event as JSON, signed; claude-routine: a Claude Code scheduled task's API trigger
 	Created    int64
 	LastAt     int64
 	LastStatus string
 }
 
 func hookAAD(memberID int64) []byte { return []byte("hook-secret|" + strconv.FormatInt(memberID, 10)) }
+
+func hookTokenAAD(memberID int64) []byte {
+	return []byte("hook-token|" + strconv.FormatInt(memberID, 10))
+}
+
+// SetHookCall makes a hook call in another format, with a bearer token the
+// call carries (sealed with the server key, as hook secrets are).
+func (s *Store) SetHookCall(h Hook, format, token string) error {
+	var sealed []byte
+	if token != "" {
+		var err error
+		if sealed, err = s.Keys.Seal([]byte(token), hookTokenAAD(h.MemberID)); err != nil {
+			return err
+		}
+	}
+	_, err := s.DB.Exec(`UPDATE hooks SET format = ?, token = ? WHERE id = ?`, format, sealed, h.ID)
+	return err
+}
+
+// HookToken opens a hook's bearer token, or "" when it has none.
+func (s *Store) HookToken(h Hook) (string, error) {
+	var sealed []byte
+	if err := s.DB.QueryRow(`SELECT token FROM hooks WHERE id = ?`, h.ID).Scan(&sealed); err != nil || sealed == nil {
+		return "", err
+	}
+	b, err := s.Keys.Open(sealed, hookTokenAAD(h.MemberID))
+	return string(b), err
+}
 
 // AddHook stores a hook and returns its signing secret, shown once.
 func (s *Store) AddHook(memberID int64, url, events string, withText bool) (Hook, string, error) {
@@ -52,7 +81,7 @@ func (s *Store) AddHook(memberID int64, url, events string, withText bool) (Hook
 }
 
 func (s *Store) hooks(where string, args ...any) ([]Hook, error) {
-	rows, err := s.DB.Query(`SELECT h.id, h.member_id, m.name, h.url, h.events, h.with_text, h.created, h.last_at, h.last_status
+	rows, err := s.DB.Query(`SELECT h.id, h.member_id, m.name, h.url, h.events, h.with_text, h.created, h.last_at, h.last_status, h.format
 		FROM hooks h JOIN members m ON m.id = h.member_id WHERE h.removed = 0 AND `+where+` ORDER BY h.id`, args...)
 	if err != nil {
 		return nil, err
@@ -62,7 +91,7 @@ func (s *Store) hooks(where string, args ...any) ([]Hook, error) {
 	for rows.Next() {
 		var h Hook
 		var wt int
-		if err := rows.Scan(&h.ID, &h.MemberID, &h.Member, &h.URL, &h.Events, &wt, &h.Created, &h.LastAt, &h.LastStatus); err != nil {
+		if err := rows.Scan(&h.ID, &h.MemberID, &h.Member, &h.URL, &h.Events, &wt, &h.Created, &h.LastAt, &h.LastStatus, &h.Format); err != nil {
 			return nil, err
 		}
 		h.WithText = wt != 0

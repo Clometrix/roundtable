@@ -222,6 +222,12 @@ var schema = []string{
 		SELECT id, 0, name, topic, private, retention_days, created_by, created FROM channels;
 	DROP TABLE channels;
 	ALTER TABLE channels_new RENAME TO channels;`,
+	// 4: hooks that call something other than a plain receiver (0.7.0):
+	// format names the shape of the call, token is a bearer token the call
+	// carries, sealed. A Claude Code scheduled task's API trigger takes
+	// {"text": ...} with its own token.
+	`ALTER TABLE hooks ADD COLUMN format TEXT NOT NULL DEFAULT 'roundtable';
+	ALTER TABLE hooks ADD COLUMN token BLOB;`,
 }
 
 // schemaFKOff lists schema changes that rebuild a table, run with foreign
@@ -1133,6 +1139,14 @@ func (s *Store) resealOthers(cur byte) (int, error) {
 		var b []byte
 		err := r.Scan(&id, &member, &b)
 		return item{table: "hooks", col: "secret", where: "id", id: id, aad: hookAAD(member), sealed: b}, err
+	}); err != nil {
+		return 0, err
+	}
+	if err := collect(`SELECT id, member_id, token FROM hooks WHERE token IS NOT NULL`, func(r *sql.Rows) (item, error) {
+		var id, member int64
+		var b []byte
+		err := r.Scan(&id, &member, &b)
+		return item{table: "hooks", col: "token", where: "id", id: id, aad: hookTokenAAD(member), sealed: b}, err
 	}); err != nil {
 		return 0, err
 	}
