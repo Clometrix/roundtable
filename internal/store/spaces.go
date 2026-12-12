@@ -490,8 +490,16 @@ func (s *Store) ResetSpace(personID int64) (Space, SpaceKey, error) {
 		if _, err := s.DB.Exec(`DELETE FROM spaces WHERE id = ?`, old); err != nil {
 			return Space{}, nil, err
 		}
-		s.DB.Exec(`DELETE FROM memberships WHERE channel_id IN (SELECT id FROM channels WHERE space_id = ?)`, old)
-		s.DB.Exec(`UPDATE channels SET name = name || '-old-' || id WHERE space_id = ?`, old)
+		// What the old space held could never be read again; it is deleted
+		// rather than left on disk (0.8.0).
+		for _, q := range []string{
+			`DELETE FROM messages WHERE channel_id IN (SELECT id FROM channels WHERE space_id = ?)`,
+			`DELETE FROM cursors WHERE channel_id IN (SELECT id FROM channels WHERE space_id = ?)`,
+			`DELETE FROM memberships WHERE channel_id IN (SELECT id FROM channels WHERE space_id = ?)`,
+			`DELETE FROM channels WHERE space_id = ?`,
+		} {
+			s.DB.Exec(q, old)
+		}
 	}
 	return s.CreateSpace(personID)
 }

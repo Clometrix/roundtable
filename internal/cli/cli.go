@@ -104,6 +104,7 @@ Set up and run
 People (each a seat, each with a private space nobody else can read)
   roundtable person add NAME                                  prints their invitation (and a note if the licence is short of seats)
   roundtable person list | remove NAME | restore NAME | reset NAME
+  roundtable person remove NAME --delete                      erases them and everything in their space, for good
   roundtable passphrase [--code JOINCODE]                     set or change yours (the first time, with your join code)
   roundtable invite [--withdraw]                              a new join code for your own agents, or stop them all
 
@@ -126,6 +127,7 @@ Channels (in a person's space; yours unless --for PERSON)
   roundtable channel join #NAME MEMBER [--role member|admin|read-only]
   roundtable channel leave #NAME MEMBER
   roundtable channel set #NAME [--topic TEXT] [--retention-days N]
+  roundtable channel clear #NAME [--before YYYY-MM-DD]       deletes your channel's messages, for good (asks your passphrase)
 
 Reading and writing your own space (asks your passphrase; ROUNDTABLE_PASSPHRASE for scripts)
   roundtable unread
@@ -165,7 +167,7 @@ func Main(argv []string) int {
 
 func run(argv []string) error {
 	a, err := parse(argv, "data", "key", "as", "domain", "owner", "mode", "use", "listen", "cert", "cert-key", "email",
-		"kind", "maker", "label", "on", "topic", "members", "role", "retention-days", "limit", "reply", "since", "to", "until", "from", "company", "seats", "for", "code", "passphrase-file")
+		"kind", "maker", "label", "on", "topic", "members", "role", "retention-days", "limit", "reply", "since", "to", "until", "from", "company", "seats", "for", "code", "passphrase-file", "before", "confirm")
 	if err != nil {
 		return err
 	}
@@ -497,6 +499,7 @@ var settable = map[string]string{
 	"audit_days":       "days the audit log is kept (default 90)",
 	"trust_cloudflare": "on when Cloudflare's proxy is in front, so its CF-Connecting-IP names callers (default off)",
 	"extra_hosts":      "other addresses it also answers at, comma-separated, such as a former one while agents move (default none)",
+	"retention_days":   "days new channels keep messages (default 0, for ever); a channel's own setting overrides it",
 }
 
 func cmdConfig(st *store.Store, a args) error {
@@ -896,8 +899,40 @@ func cmdChannel(st *store.Store, c chat.Caller, a args) error {
 			fmt.Println("Done.")
 		}
 		return nil
+	case "clear":
+		// A person clears their own channel: it asks their passphrase, as
+		// the space is theirs. An administrator erases a whole person with
+		// person remove --delete instead.
+		name := chat.NormChannel(a.word(2))
+		ch, err := st.ChannelByName(c.Member.SpaceID, name)
+		if err != nil {
+			return fmt.Errorf("no channel %s in your space", name)
+		}
+		if _, err := unlock(st, c.Member); err != nil {
+			return err
+		}
+		var before int64
+		what := "every message in " + name
+		if b := a.get("before", ""); b != "" {
+			t, err := time.Parse("2006-01-02", b)
+			if err != nil {
+				return errors.New("--before takes a date, such as 2026-12-01")
+			}
+			before = t.UnixMilli()
+			what = "the messages in " + name + " from before " + b
+		}
+		if !a.has("yes") && !confirm("This deletes "+what+", for good. Type yes: ") {
+			return errors.New("nothing changed")
+		}
+		n, err := st.ClearChannel(ch.ID, before)
+		if err != nil {
+			return err
+		}
+		st.Audit(c.Member.ID, "channel-clear", fmt.Sprintf("%s %d messages", name, n), "cli")
+		fmt.Printf("Deleted %d messages from %s. They are gone from the database; backups made before now still hold them.\n", n, name)
+		return nil
 	}
-	return errors.New("channel add | list | join | leave | set")
+	return errors.New("channel add | list | join | leave | set | clear")
 }
 
 // ---------- reading ----------

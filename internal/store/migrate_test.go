@@ -144,3 +144,20 @@ func TestWrapStaysInItsSpace(t *testing.T) {
 		t.Fatal("a credential opened a space it was not made for")
 	}
 }
+
+// TestSecureDelete: deleted message bodies are overwritten, not left in
+// the file's free space.
+func TestSecureDelete(t *testing.T) {
+	dir := t.TempDir()
+	line, _ := NewKeyLine(1)
+	os.WriteFile(filepath.Join(dir, "key"), []byte(line), 0o640)
+	s, err := Open(filepath.Join(dir, "rt.db"), filepath.Join(dir, "key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	var on int
+	if err := s.DB.QueryRow(`PRAGMA secure_delete`).Scan(&on); err != nil || on != 1 {
+		t.Fatalf("secure_delete is %d (%v), want 1", on, err)
+	}
+}

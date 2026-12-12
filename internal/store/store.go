@@ -40,7 +40,9 @@ func Open(dbPath, keyPath string) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	dsn := "file:" + dbPath + "?_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)&_pragma=synchronous(NORMAL)"
+	// secure_delete overwrites what is deleted, so a cleared message does not
+	// linger in the file's free space (0.8.0).
+	dsn := "file:" + dbPath + "?_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)&_pragma=synchronous(NORMAL)&_pragma=secure_delete(1)"
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, err
@@ -618,7 +620,10 @@ func (s *Store) AddChannel(spaceID int64, name, topic string, private bool, crea
 		return Channel{}, err
 	}
 	defer tx.Rollback()
-	res, err := tx.Exec(`INSERT INTO channels (space_id, name, topic, private, created_by, created) VALUES (?, ?, ?, ?, ?, ?)`, spaceID, name, topic, priv, createdBy, Now())
+	// A new channel keeps messages for the server's default (retention_days,
+	// 0 for ever) until its own is set.
+	res, err := tx.Exec(`INSERT INTO channels (space_id, name, topic, private, retention_days, created_by, created) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		spaceID, name, topic, priv, max(0, s.SettingInt("retention_days", 0)), createdBy, Now())
 	if err != nil {
 		if strings.Contains(err.Error(), "UNIQUE") {
 			return Channel{}, fmt.Errorf("a channel named %s already exists", name)
@@ -952,6 +957,106 @@ func (s *Store) CountPosts(channelID, authorID, since int64) (int, error) {
 	var n int
 	err := s.DB.QueryRow(`SELECT COUNT(*) FROM messages WHERE channel_id = ? AND author_id = ? AND created >= ?`, channelID, authorID, since).Scan(&n)
 	return n, err
+}
+
+// ClearChannel deletes a channel's messages posted before a time (all of
+// them when before is 0), for good, and returns how many went. Deleted
+// bodies are overwritten on disk (secure_delete), and the write-ahead log
+// is folded in, so no copy stays in the database's files.
+func (s *Store) ClearChannel(channelID, before int64) (int64, error) {
+	q, args := `DELETE FROM messages WHERE channel_id = ?`, []any{channelID}
+	if before > 0 {
+		q += ` AND created < ?`
+		args = append(args, before)
+	}
+	res, err := s.DB.Exec(q, args...)
+	if err != nil {
+		return 0, err
+	}
+	n, _ := res.RowsAffected()
+	s.DB.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`)
+	return n, nil
+}
+
+// EraseSpace deletes a person and everything of theirs, for good: their
+// space's messages, channels, agents, tokens, hooks and join codes, and
+// the person. The name becomes free. The audit log keeps its lines, with
+// the name gone from them. Never the owner.
+func (s *Store) EraseSpace(personID int64) (int64, error) {
+	p, err := s.MemberByID(personID)
+	if err != nil {
+		return 0, err
+	}
+	if p.Kind == "owner" {
+		return 0, errors.New("the owner cannot be erased")
+	}
+	sp := p.SpaceID
+	tx, err := s.DB.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	members := `SELECT id FROM members WHERE space_id = ? OR id = ?`
+	// Their space's channels, and any left from a space of theirs reset
+	// before 0.8.0 (no space any more, made by them).
+	chans := `SELECT id FROM channels WHERE space_id = ? OR (space_id NOT IN (SELECT id FROM spaces) AND created_by = ` + strconv.FormatInt(personID, 10) + `)`
+	var n int64
+	tx.QueryRow(`SELECT COUNT(*) FROM messages WHERE channel_id IN (`+chans+`) OR author_id IN (`+members+`)`, sp, sp, personID).Scan(&n)
+	for _, q := range []string{
+		`DELETE FROM mentions WHERE member_id IN (` + members + `)`,
+		`DELETE FROM messages WHERE author_id IN (` + members + `)`,
+	} {
+		if _, err := tx.Exec(q, sp, personID); err != nil {
+			return 0, err
+		}
+	}
+	for _, q := range []string{
+		`DELETE FROM messages WHERE channel_id IN (` + chans + `)`,
+		`DELETE FROM cursors WHERE channel_id IN (` + chans + `)`,
+		`DELETE FROM memberships WHERE channel_id IN (` + chans + `)`,
+	} {
+		if _, err := tx.Exec(q, sp); err != nil {
+			return 0, err
+		}
+	}
+	for _, q := range []string{
+		`DELETE FROM cursors WHERE member_id IN (` + members + `)`,
+		`DELETE FROM memberships WHERE member_id IN (` + members + `)`,
+		`DELETE FROM deliveries WHERE hook_id IN (SELECT id FROM hooks WHERE member_id IN (` + members + `))`,
+		`DELETE FROM hooks WHERE member_id IN (` + members + `)`,
+		`DELETE FROM credentials WHERE member_id IN (` + members + `)`,
+		`DELETE FROM oauth_codes WHERE member_id IN (` + members + `)`,
+		`DELETE FROM pairing WHERE member_id IN (` + members + `)`,
+	} {
+		if _, err := tx.Exec(q, sp, personID); err != nil {
+			return 0, err
+		}
+	}
+	for _, q := range []string{
+		`DELETE FROM channels WHERE id IN (` + chans + `)`,
+		`DELETE FROM space_wraps WHERE space_id = ?`,
+		`DELETE FROM invites WHERE space_id = ?`,
+	} {
+		if _, err := tx.Exec(q, sp); err != nil {
+			return 0, err
+		}
+	}
+	// The audit log keeps its lines without the name: they stay readable
+	// as what happened, not who.
+	if _, err := tx.Exec(`UPDATE audit SET member_id = 0 WHERE member_id IN (`+members+`)`, sp, personID); err != nil {
+		return 0, err
+	}
+	if _, err := tx.Exec(`DELETE FROM spaces WHERE id = ?`, sp); err != nil {
+		return 0, err
+	}
+	if _, err := tx.Exec(`DELETE FROM members WHERE space_id = ? OR id = ?`, sp, personID); err != nil {
+		return 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	s.DB.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`)
+	return n, nil
 }
 
 // ---------- cursors ----------

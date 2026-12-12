@@ -142,3 +142,109 @@ func TestFirstConnection(t *testing.T) {
 		t.Fatalf("member add --kind human: %v", err)
 	}
 }
+
+// TestDeleting: a person clears their own channel (all, or before a date);
+// the administrator erases a departed person and nothing of anyone else's;
+// new channels take the default retention.
+func TestDeleting(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("ROUNDTABLE_DATA", dir)
+	t.Setenv("ROUNDTABLE_KEY", filepath.Join(dir, "key"))
+	t.Setenv("ROUNDTABLE_AS", "")
+	t.Setenv("USER", "root")
+	pass := "randy's long passphrase"
+	if _, err := runCLI(t, pass, "init", "--domain", "chat.example.com", "--owner", "randy", "--use", "personal"); err != nil {
+		t.Fatal(err)
+	}
+	out, _ := runCLI(t, pass, "person", "add", "donald")
+	dcode := codeRe.FindString(out)
+	dpass := "donald's long passphrase"
+	if _, err := runCLI(t, dpass, "passphrase", "--as", "donald", "--code", dcode); err != nil {
+		t.Fatal(err)
+	}
+	runCLI(t, pass, "post", "#general", "randy one")
+	runCLI(t, pass, "post", "#general", "randy two")
+	runCLI(t, dpass, "post", "#general", "donald's secret", "--as", "donald")
+	runCLI(t, pass, "config", "set", "retention_days", "30")
+	runCLI(t, pass, "channel", "add", "#later")
+
+	st, err := store.Open(filepath.Join(dir, "roundtable.db"), filepath.Join(dir, "key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	count := func(q string, args ...any) int {
+		var n int
+		st.DB.QueryRow(q, args...).Scan(&n)
+		return n
+	}
+	randy, _ := st.MemberByName("randy")
+	later, _ := st.ChannelByName(randy.SpaceID, "#later")
+	if later.RetentionDays != 30 {
+		t.Fatalf("a new channel kept %d days, want the default 30", later.RetentionDays)
+	}
+	donald, _ := st.MemberByName("donald")
+	sv := chat.New(st)
+	agent, _, err := sv.Join(codeRe.FindString(func() string { o, _ := runCLI(t, dpass, "invite", "--as", "donald"); return o }()), "helper", "other")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := count(`SELECT COUNT(*) FROM messages`); n != 3 {
+		t.Fatalf("before erasing: %d messages, want 3 (Donald's among them)", n)
+	}
+	st.Close()
+
+	// Erasing asks for the exact name.
+	if _, err := runCLI(t, pass, "person", "remove", "donald", "--delete", "--confirm", "Donald"); err == nil {
+		t.Fatal("erased with the wrong name typed")
+	}
+	if _, err := runCLI(t, pass, "person", "remove", "randy", "--delete", "--confirm", "randy"); err == nil {
+		t.Fatal("erased the owner")
+	}
+	if _, err := runCLI(t, pass, "person", "remove", "donald", "--delete", "--confirm", "donald"); err != nil {
+		t.Fatal(err)
+	}
+	st, _ = store.Open(filepath.Join(dir, "roundtable.db"), filepath.Join(dir, "key"))
+	for what, n := range map[string]int{
+		"donald's member":   count(`SELECT COUNT(*) FROM members WHERE id IN (?, ?)`, donald.ID, agent.ID),
+		"donald's space":    count(`SELECT COUNT(*) FROM spaces WHERE id = ?`, donald.SpaceID),
+		"donald's channels": count(`SELECT COUNT(*) FROM channels WHERE space_id = ?`, donald.SpaceID),
+		"donald's messages": count(`SELECT COUNT(*) FROM messages WHERE author_id IN (?, ?)`, donald.ID, agent.ID),
+		"donald's wraps":    count(`SELECT COUNT(*) FROM space_wraps WHERE space_id = ?`, donald.SpaceID),
+		"donald's tokens":   count(`SELECT COUNT(*) FROM credentials WHERE member_id IN (?, ?)`, donald.ID, agent.ID),
+	} {
+		if n != 0 {
+			t.Fatalf("%s outlived the erasure: %d", what, n)
+		}
+	}
+	if n := count(`SELECT COUNT(*) FROM messages`); n != 2 {
+		t.Fatalf("randy's messages: %d, want 2", n)
+	}
+	if _, err := st.MemberByName("donald"); err == nil {
+		t.Fatal("the name was not freed")
+	}
+	st.Close()
+
+	// A person clears their own channel.
+	if _, err := runCLI(t, pass, "channel", "clear", "#general", "--before", "2000-01-01", "--yes"); err != nil {
+		t.Fatal(err)
+	}
+	st, _ = store.Open(filepath.Join(dir, "roundtable.db"), filepath.Join(dir, "key"))
+	if n := count(`SELECT COUNT(*) FROM messages`); n != 2 {
+		t.Fatalf("clearing before 2000 removed newer messages: %d left", n)
+	}
+	st.Close()
+	if _, err := runCLI(t, "a wrong passphrase", "channel", "clear", "#general", "--yes"); err == nil {
+		t.Fatal("cleared without the person's passphrase")
+	}
+	if _, err := runCLI(t, pass, "channel", "clear", "#general", "--yes"); err != nil {
+		t.Fatal(err)
+	}
+	st, _ = store.Open(filepath.Join(dir, "roundtable.db"), filepath.Join(dir, "key"))
+	defer st.Close()
+	if n := count(`SELECT COUNT(*) FROM messages`); n != 0 {
+		t.Fatalf("%d messages left after clearing", n)
+	}
+	if n := count(`SELECT COUNT(*) FROM audit WHERE action IN ('person-erase', 'channel-clear')`); n != 3 {
+		t.Fatalf("audit lines for the deletions: %d, want 3", n)
+	}
+}

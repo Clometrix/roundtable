@@ -169,6 +169,34 @@ func cmdPerson(st *store.Store, sv *chat.Service, c chat.Caller, a args) error {
 		if err != nil || m.Kind == "agent" {
 			return fmt.Errorf("no person %q", a.word(2))
 		}
+		if a.has("delete") {
+			// Erasing cannot be undone, so the name is typed to confirm (or
+			// given with --confirm NAME in a script). It needs no
+			// passphrase: a person who has left will not give one, and the
+			// administrator, who owns the disk, could delete the whole
+			// database anyway. Nothing is read on the way.
+			if m.Kind == "owner" {
+				return errors.New("the owner cannot be erased")
+			}
+			fmt.Printf("This erases %s for good: their messages, channels, agents, tokens, hooks and join codes. It cannot be undone, and backups made before now still hold it.\n", m.Name)
+			typed := a.get("confirm", "")
+			if typed == "" {
+				if !isTerminal(os.Stdin) {
+					return fmt.Errorf("to confirm, run it in a terminal or add --confirm %s", m.Name)
+				}
+				typed = ask("Type their name to go ahead: ", "")
+			}
+			if typed != m.Name {
+				return errors.New("nothing changed")
+			}
+			n, err := st.EraseSpace(m.ID)
+			if err != nil {
+				return err
+			}
+			st.Audit(c.Member.ID, "person-erase", fmt.Sprintf("%s, %d messages", m.Name, n), "cli")
+			fmt.Printf("%s is erased: %d messages and everything else of theirs are gone. Their seat and their name are free.\n", m.Name, n)
+			return nil
+		}
 		if m.Kind == "owner" {
 			return errors.New("the owner cannot be removed")
 		}
@@ -204,7 +232,7 @@ func cmdPerson(st *store.Store, sv *chat.Service, c chat.Caller, a args) error {
 		if err != nil || m.Kind == "agent" {
 			return fmt.Errorf("no person %q", a.word(2))
 		}
-		fmt.Printf("This gives %s a new, empty space. Everything in their old space becomes unreadable, for good, and their agents are cut off. Only for someone who has lost every way in.\n", m.Name)
+		fmt.Printf("This gives %s a new, empty space. Everything in their old space is deleted, for good, and their agents are cut off. Only for someone who has lost every way in.\n", m.Name)
 		if !a.has("yes") && !confirm("Type yes to go ahead: ") {
 			return errors.New("nothing changed")
 		}
