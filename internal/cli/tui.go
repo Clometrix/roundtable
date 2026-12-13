@@ -441,10 +441,11 @@ func (t *tui) lines(w int) []row {
 		if m.AuthorID == t.c.Member.ID {
 			nickSt = nickSt.Bold(true)
 		}
-		// Message text in plain white, not the terminal's own default, which
-		// is green in some terminals' themes and made every line look one
-		// colour (0.8.1)
-		textSt := base.Foreground(tcell.ColorWhite)
+		// Each message's text in its author's colour, as the nick, so who
+		// said what shows down the whole conversation (0.8.2, Randy: "Still
+		// no colours in messages"); set explicitly, never the terminal's own
+		// default, which is green in some themes (0.8.1)
+		textSt := base.Foreground(t.colourOf(m.Author))
 		if m.AuthorID != t.c.Member.ID && mentions(m.Body, t.c.Member.Name) {
 			// A line that names you stands out on a background no nick
 			// colour uses.
