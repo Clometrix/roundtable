@@ -45,6 +45,22 @@ func cmdUpgrade(a args) error {
 	}
 	self, _ = filepath.EvalSymlinks(self)
 
+	// --clean removes the program kept from the last upgrade, once the new
+	// one has proved itself (0.8.5). Only one is ever kept, replaced at each
+	// upgrade, so there is nothing else to clean.
+	if a.has("clean") {
+		old := self + ".old"
+		if _, err := os.Stat(old); err != nil {
+			fmt.Println("No old program to remove.")
+			return nil
+		}
+		if err := os.Remove(old); err != nil {
+			return err
+		}
+		fmt.Printf("Removed %s. With it goes the way back to the version before.\n", old)
+		return nil
+	}
+
 	var archive string
 	if from := a.get("from", ""); from != "" {
 		archive = from
@@ -105,7 +121,7 @@ func cmdUpgrade(a args) error {
 		os.Remove(next)
 		return fmt.Errorf("could not put the new program in place: %w", err)
 	}
-	fmt.Printf("Roundtable %s is in place (%s). The old program is kept as %s.\n", version, self, old)
+	fmt.Printf("Roundtable %s is in place (%s). The old program is kept as %s, to go back to if this one misbehaves; roundtable upgrade --clean removes it.\n", version, self, old)
 
 	if _, err := exec.LookPath("systemctl"); err == nil {
 		if err := exec.Command("systemctl", "restart", "roundtable").Run(); err != nil {

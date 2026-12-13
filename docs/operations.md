@@ -47,6 +47,7 @@ As root:
 ```sh
 roundtable upgrade --check     # is there a newer release?
 roundtable upgrade             # get it, check it, swap it in, restart
+roundtable upgrade --clean     # remove the old program kept beside it (only one is ever kept)
 ```
 
 It downloads the newest release from GitHub, checks the program against the release's `SHA256SUMS`, runs it once to be sure it works, keeps the old program as `/usr/local/bin/roundtable.old`, puts the new one in place and restarts the service. Your data, key and settings are not touched; database changes run by themselves when the new version starts. If the service does not come back, it says so and how to go back.

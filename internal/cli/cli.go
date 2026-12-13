@@ -99,7 +99,7 @@ Set up and run
   roundtable init --domain chat.example.com [--owner NAME] [--mode auto|proxy|files] [--use personal|commercial]
   roundtable serve [--mode auto|proxy|files] [--listen ADDR] [--cert FILE --cert-key FILE] [--email ADDR]
   roundtable config list | get KEY | set KEY VALUE
-  roundtable upgrade [--check] [--from FILE]                  newest release from GitHub, or a release file you copied up
+  roundtable upgrade [--check] [--from FILE] [--clean]        newest release from GitHub, or a release file you copied up; --clean removes the old program kept
 
 People (each a seat, each with a private space nobody else can read)
   roundtable person add NAME                                  prints their invitation (and a note if the licence is short of seats)
