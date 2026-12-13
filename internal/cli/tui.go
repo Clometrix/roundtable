@@ -441,7 +441,10 @@ func (t *tui) lines(w int) []row {
 		if m.AuthorID == t.c.Member.ID {
 			nickSt = nickSt.Bold(true)
 		}
-		textSt := base
+		// Message text in plain white, not the terminal's own default, which
+		// is green in some terminals' themes and made every line look one
+		// colour (0.8.1)
+		textSt := base.Foreground(tcell.ColorWhite)
 		if m.AuthorID != t.c.Member.ID && mentions(m.Body, t.c.Member.Name) {
 			// A line that names you stands out on a background no nick
 			// colour uses.
@@ -450,9 +453,9 @@ func (t *tui) lines(w int) []row {
 		body := m.Body
 		if m.ReplyTo != "" {
 			if who, ok := byID[m.ReplyTo]; ok {
-				body = "↪ " + who + ": " + body
+				body = "» " + who + ": " + body
 			} else {
-				body = "↪ " + body
+				body = "» " + body
 			}
 		}
 		indent := width(stamp)
