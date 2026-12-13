@@ -194,3 +194,38 @@ func TestScrollBack(t *testing.T) {
 		t.Fatalf("message 1 never shown:\n%s", strings.Join(screenText(s), "\n"))
 	}
 }
+
+// TestTimezone: the timezone setting decides the times shown, whatever the
+// server's own zone (0.8.4).
+func TestTimezone(t *testing.T) {
+	dir := t.TempDir()
+	line, _ := store.NewKeyLine(1)
+	os.WriteFile(filepath.Join(dir, "key"), []byte(line), 0o640)
+	st, err := store.Open(filepath.Join(dir, "rt.db"), filepath.Join(dir, "key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	sv := chat.New(st)
+	randy, key, _, _ := sv.NewPerson("randy", "owner", 0)
+	me := chat.Caller{Member: randy, Scope: "rw", Via: "cli", Key: key}
+	st.InsertMessage(1, randy.ID, "", "what time is it", nil, key)
+	st.SetSetting("timezone", "Asia/Singapore")
+
+	s := tcell.NewSimulationScreen("UTF-8")
+	if err := s.Init(); err != nil {
+		t.Fatal(err)
+	}
+	defer s.Fini()
+	s.SetSize(100, 20)
+	v := newTUI(sv, me, s)
+	if v.loc.String() != "Asia/Singapore" {
+		t.Fatalf("zone %s, want Asia/Singapore", v.loc)
+	}
+	v.open("#general")
+	v.render()
+	want := "[" + v.msgs["#general"][0].Time().In(v.loc).Format("15:04") + "] <randy> what time is it"
+	if !strings.Contains(strings.Join(screenText(s), "\n"), want) {
+		t.Fatalf("screen lacks %q:\n%s", want, strings.Join(screenText(s), "\n"))
+	}
+}

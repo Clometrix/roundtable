@@ -43,8 +43,11 @@ type tui struct {
 	// top is the most the open channel can scroll before its oldest loaded
 	// message, worked out each draw; begun marks a channel whose very first
 	// message is loaded, so PgUp past the top asks for nothing more (0.8.3)
-	top    int
-	begun  map[string]bool
+	top   int
+	begun map[string]bool
+	// loc is the time zone times are shown in: the timezone setting, else
+	// the server\'s own (0.8.4: a server kept on UTC showed UTC times)
+	loc    *time.Location
 	colour map[string]tcell.Color
 	status string
 	tick   int
@@ -148,7 +151,13 @@ func runTUI(sv *chat.Service, c chat.Caller, channel string) error {
 }
 
 func newTUI(sv *chat.Service, c chat.Caller, s tcell.Screen) *tui {
-	return &tui{sv: sv, c: c, s: s, msgs: map[string][]store.Message{}, last: map[string]string{}, begun: map[string]bool{}}
+	loc := time.Local
+	if tz := sv.S.Setting("timezone", ""); tz != "" {
+		if l, err := time.LoadLocation(tz); err == nil {
+			loc = l
+		}
+	}
+	return &tui{sv: sv, c: c, s: s, msgs: map[string][]store.Message{}, last: map[string]string{}, begun: map[string]bool{}, loc: loc}
 }
 
 // open loads the channel list and switches to channel ("" for the first).
@@ -463,7 +472,7 @@ func (t *tui) lines(w int) []row {
 	}
 	day := ""
 	for _, m := range t.msgs[t.cur] {
-		tm := m.Time().Local()
+		tm := m.Time().In(t.loc)
 		if d := tm.Format("Monday 2 January 2006"); d != day {
 			day = d
 			out = append(out, row{{"-- " + d + " --", dim}})
@@ -654,7 +663,7 @@ func (t *tui) render() {
 
 	// The status line.
 	t.fill(h-2, bar)
-	status := "[" + time.Now().Format("15:04") + "] [" + t.c.Member.Name + "] [" + t.cur + "]"
+	status := "[" + time.Now().In(t.loc).Format("15:04") + "] [" + t.c.Member.Name + "] [" + t.cur + "]"
 	if t.scroll > 0 {
 		status += " [scrolled: PgDn for newer]"
 	}

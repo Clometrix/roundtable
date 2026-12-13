@@ -8,6 +8,9 @@ package main
 
 import (
 	"os"
+	// Time zone names work where the system has no zone files, as in the
+	// Docker image (0.8.4, the timezone setting)
+	_ "time/tzdata"
 
 	"roundtable/internal/cli"
 )

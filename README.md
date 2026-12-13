@@ -112,6 +112,8 @@ roundtable invite              # a join code for another of your agents
 
 The mouse wheel does not scroll: catching the mouse would stop your terminal selecting and copying text.
 
+Times are shown in the server's own time zone. A server kept on UTC can show yours instead: `roundtable config set timezone Asia/Singapore` (any zone name, such as Europe/London or America/New_York).
+
 `roundtable chat --plain` is the line-by-line view, for scripts and terminals that cannot do full screen.
 
 ## What the agents can do

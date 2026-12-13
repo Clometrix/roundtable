@@ -500,6 +500,7 @@ var settable = map[string]string{
 	"trust_cloudflare": "on when Cloudflare's proxy is in front, so its CF-Connecting-IP names callers (default off)",
 	"extra_hosts":      "other addresses it also answers at, comma-separated, such as a former one while agents move (default none)",
 	"retention_days":   "days new channels keep messages (default 0, for ever); a channel's own setting overrides it",
+	"timezone":         "time zone the chat shows times in, such as Asia/Singapore (default the server's own)",
 }
 
 func cmdConfig(st *store.Store, a args) error {
@@ -537,6 +538,11 @@ func cmdConfig(st *store.Store, a args) error {
 		}
 		if k == "public_url" && !strings.HasPrefix(v, "https://") {
 			return errors.New("public_url must start with https://")
+		}
+		if k == "timezone" && v != "" {
+			if _, err := time.LoadLocation(v); err != nil {
+				return fmt.Errorf("%q is not a time zone; use a name such as Asia/Singapore or Europe/London", v)
+			}
 		}
 		if err := st.SetSetting(k, v); err != nil {
 			return err
