@@ -4,6 +4,7 @@
 package cli
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -141,5 +142,55 @@ func TestWrap(t *testing.T) {
 	}
 	if got := wrap("abcdefghijkl", 5, 5); strings.Join(got, "|") != "abcde|fghij|kl" {
 		t.Fatalf("wrap with no spaces: %q", got)
+	}
+}
+
+// TestScrollBack: PgUp past the oldest message loaded brings in the hundred
+// before it, so the whole history can be read, not only the newest hundred
+// (0.8.3), and stops asking once the first message is here.
+func TestScrollBack(t *testing.T) {
+	dir := t.TempDir()
+	line, _ := store.NewKeyLine(1)
+	os.WriteFile(filepath.Join(dir, "key"), []byte(line), 0o640)
+	st, err := store.Open(filepath.Join(dir, "rt.db"), filepath.Join(dir, "key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	sv := chat.New(st)
+	randy, key, _, _ := sv.NewPerson("randy", "owner", 0)
+	me := chat.Caller{Member: randy, Scope: "rw", Via: "cli", Key: key}
+	for i := 1; i <= 250; i++ {
+		if _, _, err := st.InsertMessage(1, randy.ID, "", fmt.Sprintf("message %d", i), nil, key); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	s := tcell.NewSimulationScreen("UTF-8")
+	if err := s.Init(); err != nil {
+		t.Fatal(err)
+	}
+	defer s.Fini()
+	s.SetSize(100, 20)
+	v := newTUI(sv, me, s)
+	if err := v.open("#general"); err != nil {
+		t.Fatal(err)
+	}
+	v.render()
+	if n := len(v.msgs["#general"]); n != 100 {
+		t.Fatalf("first load: %d messages, want 100", n)
+	}
+	for i := 0; i < 200 && !strings.Contains(strings.Join(screenText(s), "\n"), "message 1\n"); i++ {
+		v.handle(tcell.NewEventKey(tcell.KeyPgUp, 0, tcell.ModNone))
+		v.render()
+	}
+	if n := len(v.msgs["#general"]); n != 250 {
+		t.Fatalf("after scrolling back: %d messages loaded, want 250", n)
+	}
+	if !v.begun["#general"] {
+		t.Fatal("the first message is loaded but the channel is not marked begun")
+	}
+	if !strings.Contains(strings.Join(screenText(s), "\n"), "> message 1") {
+		t.Fatalf("message 1 never shown:\n%s", strings.Join(screenText(s), "\n"))
 	}
 }

@@ -40,6 +40,11 @@ type tui struct {
 	hist   []string
 	histAt int
 	scroll int // rows scrolled up from the newest
+	// top is the most the open channel can scroll before its oldest loaded
+	// message, worked out each draw; begun marks a channel whose very first
+	// message is loaded, so PgUp past the top asks for nothing more (0.8.3)
+	top    int
+	begun  map[string]bool
 	colour map[string]tcell.Color
 	status string
 	tick   int
@@ -143,7 +148,7 @@ func runTUI(sv *chat.Service, c chat.Caller, channel string) error {
 }
 
 func newTUI(sv *chat.Service, c chat.Caller, s tcell.Screen) *tui {
-	return &tui{sv: sv, c: c, s: s, msgs: map[string][]store.Message{}, last: map[string]string{}}
+	return &tui{sv: sv, c: c, s: s, msgs: map[string][]store.Message{}, last: map[string]string{}, begun: map[string]bool{}}
 }
 
 // open loads the channel list and switches to channel ("" for the first).
@@ -179,6 +184,9 @@ func (t *tui) switchTo(name string) error {
 			return err
 		}
 		t.msgs[name] = ms
+		if len(ms) < 100 {
+			t.begun[name] = true
+		}
 		if len(ms) > 0 {
 			t.last[name] = ms[len(ms)-1].ID
 		}
@@ -189,6 +197,25 @@ func (t *tui) switchTo(name string) error {
 	ns, _ := t.sv.Members(t.c, name)
 	t.setNicks(ns)
 	return nil
+}
+
+// older loads the hundred messages before the oldest one loaded in the open
+// channel, unless its first message is already here. The view stays where it
+// was: scroll counts rows from the newest, so rows added above move nothing.
+func (t *tui) older() {
+	ms := t.msgs[t.cur]
+	if t.begun[t.cur] || len(ms) == 0 {
+		return
+	}
+	prev, err := t.sv.Read(t.c, t.cur, "", ms[0].ID, 100)
+	if err != nil {
+		t.status = err.Error()
+		return
+	}
+	if len(prev) < 100 {
+		t.begun[t.cur] = true
+	}
+	t.msgs[t.cur] = append(prev, ms...)
 }
 
 func (t *tui) markRead() {
@@ -304,6 +331,12 @@ func (t *tui) key(e *tcell.EventKey) bool {
 		t.pos = len(t.input)
 	case tcell.KeyPgUp:
 		_, h := t.s.Size()
+		// At the oldest message loaded, the hundred before it come in
+		// first, so scrolling goes back through the whole history (0.8.3:
+		// only the newest hundred could be read)
+		if t.scroll >= t.top {
+			t.older()
+		}
 		t.scroll += max(1, h-6)
 	case tcell.KeyPgDn:
 		_, h := t.s.Size()
@@ -585,6 +618,7 @@ func (t *tui) render() {
 	paneH := bottom - top + 1
 	rows := t.lines(mw - 1) // a space before the nick list
 	maxScroll := max(0, len(rows)-paneH)
+	t.top = maxScroll
 	if t.scroll > maxScroll {
 		t.scroll = maxScroll
 	}
