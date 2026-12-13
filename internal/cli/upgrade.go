@@ -121,7 +121,7 @@ func cmdUpgrade(a args) error {
 		os.Remove(next)
 		return fmt.Errorf("could not put the new program in place: %w", err)
 	}
-	fmt.Printf("Roundtable %s is in place (%s). The old program is kept as %s, to go back to if this one misbehaves; roundtable upgrade --clean removes it.\n", version, self, old)
+	fmt.Printf("Roundtable %s is in place (%s). The old program is kept as %s.\n", version, self, old)
 
 	if _, err := exec.LookPath("systemctl"); err == nil {
 		if err := exec.Command("systemctl", "restart", "roundtable").Run(); err != nil {
@@ -134,6 +134,7 @@ func cmdUpgrade(a args) error {
 			return errors.New("service not running after the upgrade")
 		}
 		fmt.Println("Service restarted and running.")
+		offerClean(old)
 	} else {
 		fmt.Println("Restart the server for it to take effect.")
 	}
@@ -266,4 +267,26 @@ func parts(v string) [3]int {
 		out[i], _ = strconv.Atoi(p)
 	}
 	return out
+}
+
+// offerClean asks, once the new version is up and running, whether to remove
+// the old program kept beside it (0.8.6, Randy: ask after the upgrade). No is
+// the answer when nobody is at the terminal or Enter is pressed, since the
+// old program is the way back; roundtable upgrade --clean removes it later.
+func offerClean(old string) {
+	if !isTerminal(os.Stdin) {
+		return
+	}
+	fmt.Print("Remove the old program now? It is the way back if this version misbehaves. [y/N] ")
+	line, _ := bufio.NewReader(os.Stdin).ReadString('\n')
+	switch strings.TrimSpace(strings.ToLower(line)) {
+	case "y", "yes":
+		if err := os.Remove(old); err != nil {
+			fmt.Println("Could not remove it:", err)
+			return
+		}
+		fmt.Printf("Removed %s.\n", old)
+	default:
+		fmt.Println("Kept. roundtable upgrade --clean removes it later.")
+	}
 }
