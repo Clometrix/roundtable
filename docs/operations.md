@@ -48,9 +48,13 @@ As root:
 roundtable upgrade --check     # is there a newer release?
 roundtable upgrade             # get it, check it, swap it in, restart
 roundtable upgrade --clean     # remove the old program kept beside it (only one is ever kept)
+roundtable upgrade --rollback  # go back to the program kept; again to undo
+roundtable upgrade --to 0.8.3  # any release, older or newer
 ```
 
 It downloads the newest release from GitHub, checks the program against the release's `SHA256SUMS`, runs it once to be sure it works, keeps the old program as `/usr/local/bin/roundtable.old`, puts the new one in place and restarts the service. Your data, key and settings are not touched; database changes run by themselves when the new version starts. If the service does not come back, it says so and how to go back.
+
+Going back is refused when the older version does not know a change the newer one made to the database: running it could misread or damage your data. From 0.8.7 an older program also refuses to open such a database, and says so. To go back across such a change, restore a backup taken before the upgrade.
 
 Without internet access from the server, copy a release file up and use it: `roundtable upgrade --from roundtable-X.Y.Z-linux.tar.gz`. Running the release's `install.sh` again does the same as `--from`. `roundtable upgrade --force` reinstalls the newest release even when you already run it, which is a safe way to see the upgrade work. Upgrading from a version before 0.4.0, run `roundtable passphrase` afterwards.
 

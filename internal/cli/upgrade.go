@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"roundtable/internal/chat"
+	"roundtable/internal/store"
 )
 
 // Releases is where `roundtable upgrade` looks for new versions.
@@ -61,9 +62,30 @@ func cmdUpgrade(a args) error {
 		return nil
 	}
 
+	// --rollback swaps the program kept from the last upgrade back in
+	if a.has("rollback") {
+		return rollback(self)
+	}
+
 	var archive string
+	to := strings.TrimPrefix(a.get("to", ""), "v")
 	if from := a.get("from", ""); from != "" {
 		archive = from
+	} else if to != "" {
+		// --to fetches one release, older or newer, by its number (0.8.7)
+		if k := legacySchema(to); k >= 0 && k < store.SchemaVersion() {
+			return fmt.Errorf("Roundtable %s does not know this database (it knows version %d, the database is at %d), so going back to it could damage your data. Restore a backup taken before the upgrade if you must go back", to, k, store.SchemaVersion())
+		}
+		url, err := releaseByTag("v"+to, os.Getenv("GITHUB_TOKEN"))
+		if err != nil {
+			return err
+		}
+		fmt.Printf("Downloading Roundtable %s...\n", to)
+		archive, err = download(url, os.Getenv("GITHUB_TOKEN"))
+		if err != nil {
+			return err
+		}
+		defer os.Remove(archive)
 	} else {
 		tag, url, err := latestRelease(os.Getenv("GITHUB_TOKEN"))
 		if err != nil {
@@ -108,6 +130,10 @@ func cmdUpgrade(a args) error {
 		return errors.New("the new program does not run on this machine. Nothing was changed")
 	}
 	version := strings.TrimSpace(strings.TrimPrefix(strings.SplitN(string(out), "\n", 2)[0], "Roundtable "))
+	if k := schemaOf(next, version); k >= 0 && k < store.SchemaVersion() {
+		os.Remove(next)
+		return fmt.Errorf("Roundtable %s does not know this database (it knows version %d, the database is at %d), so it was not put in place. Nothing was changed", version, k, store.SchemaVersion())
+	}
 
 	old := self + ".old"
 	os.Remove(old)
@@ -289,4 +315,112 @@ func offerClean(old string) {
 	default:
 		fmt.Println("Kept. roundtable upgrade --clean removes it later.")
 	}
+}
+
+// rollback swaps roundtable.old back in and keeps the program it replaces as
+// roundtable.old, so going back can itself be undone (0.8.7). It refuses
+// when the kept program does not know the database this one has changed.
+func rollback(self string) error {
+	old := self + ".old"
+	if _, err := os.Stat(old); err != nil {
+		return errors.New("there is no old program to go back to (it was removed, or there has been no upgrade). roundtable upgrade --to X.Y.Z fetches a given release")
+	}
+	out, err := exec.Command(old, "version").Output()
+	if err != nil || !strings.HasPrefix(string(out), "Roundtable ") {
+		return errors.New("the old program does not run. Nothing was changed")
+	}
+	version := strings.TrimSpace(strings.TrimPrefix(strings.SplitN(string(out), "\n", 2)[0], "Roundtable "))
+	if k := schemaOf(old, version); k >= 0 && k < store.SchemaVersion() {
+		return fmt.Errorf("Roundtable %s does not know this database (it knows version %d, the database is at %d), so going back could damage your data. Nothing was changed. Restore a backup taken before the upgrade if you must go back", version, k, store.SchemaVersion())
+	}
+
+	swap := self + ".swap"
+	os.Remove(swap)
+	if err := os.Rename(self, swap); err != nil {
+		return err
+	}
+	if err := os.Rename(old, self); err != nil {
+		os.Rename(swap, self)
+		return fmt.Errorf("could not put the old program back: %w", err)
+	}
+	os.Rename(swap, old)
+	fmt.Printf("Back on Roundtable %s. The version you left is kept as %s; roundtable upgrade --rollback swaps it back.\n", version, old)
+
+	if _, err := exec.LookPath("systemctl"); err == nil {
+		if err := exec.Command("systemctl", "restart", "roundtable").Run(); err != nil {
+			fmt.Println("Restart it yourself: systemctl restart roundtable")
+			return nil
+		}
+		time.Sleep(2 * time.Second)
+		if exec.Command("systemctl", "is-active", "--quiet", "roundtable").Run() != nil {
+			fmt.Println("The service did not come back up. See journalctl -u roundtable -n 50. roundtable upgrade --rollback swaps the newer version back.")
+			return errors.New("service not running after going back")
+		}
+		fmt.Println("Service restarted and running.")
+	}
+	return nil
+}
+
+// schemaOf is the database version a program knows: asked of the program
+// itself (0.8.7 on), else from the releases before it could say, else -1
+// when it cannot be told.
+func schemaOf(bin, version string) int {
+	if out, err := exec.Command(bin, "version", "--schema").Output(); err == nil {
+		if n, err := strconv.Atoi(strings.TrimSpace(string(out))); err == nil {
+			return n
+		}
+	}
+	return legacySchema(version)
+}
+
+// legacySchema is the database version each release before 0.8.7 knew, read
+// off their code: 2 before 0.4.0, 3 from 0.4.0, 4 from 0.7.0. -1 for 0.8.7
+// and later, which say it themselves.
+func legacySchema(version string) int {
+	switch {
+	case !newer("0.8.7", version):
+		return -1
+	case newer("0.4.0", version):
+		return 2
+	case newer("0.7.0", version):
+		return 3
+	default:
+		return 4
+	}
+}
+
+// releaseByTag finds a given release's Linux archive.
+func releaseByTag(tag, token string) (string, error) {
+	req, _ := http.NewRequest(http.MethodGet, strings.TrimSuffix(Releases, "latest")+"tags/"+tag, nil)
+	req.Header.Set("Accept", "application/vnd.github+json")
+	req.Header.Set("User-Agent", "Roundtable/"+chat.Version)
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	resp, err := (&http.Client{Timeout: 20 * time.Second}).Do(req)
+	if err != nil {
+		return "", fmt.Errorf("could not reach GitHub: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		return "", fmt.Errorf("there is no release %s", tag)
+	}
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("GitHub answered %d", resp.StatusCode)
+	}
+	var rel struct {
+		Assets []struct {
+			Name string `json:"name"`
+			URL  string `json:"url"`
+		} `json:"assets"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&rel); err != nil {
+		return "", err
+	}
+	for _, as := range rel.Assets {
+		if strings.HasSuffix(as.Name, "-linux.tar.gz") {
+			return as.URL, nil
+		}
+	}
+	return "", fmt.Errorf("release %s has no Linux archive", tag)
 }

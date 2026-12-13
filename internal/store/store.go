@@ -236,6 +236,10 @@ var schema = []string{
 // keys off so the old table can be dropped.
 var schemaFKOff = map[int]bool{2: true}
 
+// SchemaVersion is the number of database changes this program knows: the
+// database's version once it has run (0.8.7, for going back safely).
+func SchemaVersion() int { return len(schema) }
+
 // migrate applies any schema change not yet applied.
 func (s *Store) migrate() error {
 	if _, err := s.DB.Exec(`CREATE TABLE IF NOT EXISTS schema_version (v INTEGER NOT NULL)`); err != nil {
@@ -249,6 +253,11 @@ func (s *Store) migrate() error {
 		}
 	} else if err != nil {
 		return err
+	}
+	// A database a newer Roundtable has changed is never opened by an older
+	// one, which could misread or damage it (0.8.7)
+	if v > len(schema) {
+		return fmt.Errorf("this database was changed by a newer Roundtable (database version %d; this program knows %d). Upgrade again (roundtable upgrade), or restore a backup taken before the newer version first ran", v, len(schema))
 	}
 	ctx := context.Background()
 	for i := v; i < len(schema); i++ {

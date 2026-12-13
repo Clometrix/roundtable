@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -159,5 +160,22 @@ func TestSecureDelete(t *testing.T) {
 	var on int
 	if err := s.DB.QueryRow(`PRAGMA secure_delete`).Scan(&on); err != nil || on != 1 {
 		t.Fatalf("secure_delete is %d (%v), want 1", on, err)
+	}
+}
+
+// TestNewerDatabaseRefused: a database a newer Roundtable changed is not
+// opened by an older one (0.8.7).
+func TestNewerDatabaseRefused(t *testing.T) {
+	dir := t.TempDir()
+	line, _ := NewKeyLine(1)
+	os.WriteFile(filepath.Join(dir, "key"), []byte(line), 0o640)
+	st, err := Open(filepath.Join(dir, "rt.db"), filepath.Join(dir, "key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.DB.Exec(`UPDATE schema_version SET v = ?`, SchemaVersion()+1)
+	st.Close()
+	if _, err := Open(filepath.Join(dir, "rt.db"), filepath.Join(dir, "key")); err == nil || !strings.Contains(err.Error(), "newer Roundtable") {
+		t.Fatalf("want a refusal, got %v", err)
 	}
 }

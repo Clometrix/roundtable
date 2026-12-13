@@ -100,6 +100,7 @@ Set up and run
   roundtable serve [--mode auto|proxy|files] [--listen ADDR] [--cert FILE --cert-key FILE] [--email ADDR]
   roundtable config list | get KEY | set KEY VALUE
   roundtable upgrade [--check] [--from FILE] [--clean]        newest release from GitHub, or a release file you copied up; --clean removes the old program kept
+  roundtable upgrade --rollback | --to X.Y.Z                  back to the program kept, or to any release, when the database allows it
 
 People (each a seat, each with a private space nobody else can read)
   roundtable person add NAME                                  prints their invitation (and a note if the licence is short of seats)
@@ -181,6 +182,12 @@ func run(argv []string) error {
 		fmt.Printf(Usage, chat.Version, chat.Licence)
 		return nil
 	case "version":
+		// --schema prints only the database version this program knows, for
+		// roundtable upgrade to tell whether going back to it is safe (0.8.7)
+		if a.has("schema") {
+			fmt.Println(store.SchemaVersion())
+			return nil
+		}
 		fmt.Printf("Roundtable %s\n%s\n", chat.Version, chat.Licence)
 		return nil
 	case "init":
