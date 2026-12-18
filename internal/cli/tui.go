@@ -51,6 +51,16 @@ type tui struct {
 	colour map[string]tcell.Color
 	status string
 	tick   int
+	// The open channel's messages laid out as rows, kept between draws
+	// (0.8.8, Randy, 18 December 2026: "laggy to type ... scroll is slow
+	// too"): every key and every second's poll drew again, and each draw
+	// wrapped up to 1,000 messages from scratch, measuring every
+	// character. Now they are laid out again only when what they show
+	// changes: the channel, the width, the messages or a nick's colour.
+	rows    []row
+	rowsKey string
+	// colourGen counts colours given out, so a new one lays the rows out again
+	colourGen int
 }
 
 const nickListWidth = 18
@@ -99,6 +109,7 @@ func (t *tui) setNicks(ns []chat.MemberInfo) {
 		}
 		t.colour[n.Name] = c
 		used[c] = true
+		t.colourGen++
 	}
 }
 
@@ -526,6 +537,21 @@ func (t *tui) lines(w int) []row {
 	return out
 }
 
+// laidOut is lines(w), kept until the channel, the width, its messages or
+// the nick colours change (0.8.8).
+func (t *tui) laidOut(w int) []row {
+	ms := t.msgs[t.cur]
+	first, last := "", ""
+	if len(ms) > 0 {
+		first, last = ms[0].ID, ms[len(ms)-1].ID
+	}
+	key := t.cur + "|" + strconv.Itoa(w) + "|" + strconv.Itoa(len(ms)) + "|" + first + "|" + last + "|" + strconv.Itoa(t.colourGen)
+	if key != t.rowsKey || t.rows == nil {
+		t.rows, t.rowsKey = t.lines(w), key
+	}
+	return t.rows
+}
+
 func mentions(body, name string) bool {
 	i := strings.Index(strings.ToLower(body), "@"+name)
 	if i < 0 {
@@ -625,7 +651,7 @@ func (t *tui) render() {
 	}
 	top, bottom := 2, h-3
 	paneH := bottom - top + 1
-	rows := t.lines(mw - 1) // a space before the nick list
+	rows := t.laidOut(mw - 1) // a space before the nick list
 	maxScroll := max(0, len(rows)-paneH)
 	t.top = maxScroll
 	if t.scroll > maxScroll {

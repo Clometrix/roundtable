@@ -229,3 +229,92 @@ func TestTimezone(t *testing.T) {
 		t.Fatalf("screen lacks %q:\n%s", want, strings.Join(screenText(s), "\n"))
 	}
 }
+
+// TestRowsKept: typing and redrawing lay the messages out once; a new
+// message, a new width or another channel lays them out again (0.8.8).
+func TestRowsKept(t *testing.T) {
+	dir := t.TempDir()
+	line, _ := store.NewKeyLine(1)
+	os.WriteFile(filepath.Join(dir, "key"), []byte(line), 0o640)
+	st, err := store.Open(filepath.Join(dir, "rt.db"), filepath.Join(dir, "key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	sv := chat.New(st)
+	randy, key, _, _ := sv.NewPerson("randy", "owner", 0)
+	me := chat.Caller{Member: randy, Scope: "rw", Via: "cli", Key: key}
+	long := strings.Repeat("a long line of chat text, ", 200)
+	for i := 1; i <= 100; i++ {
+		if _, _, err := st.InsertMessage(1, randy.ID, "", fmt.Sprintf("message %d %s", i, long), nil, key); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s := tcell.NewSimulationScreen("UTF-8")
+	if err := s.Init(); err != nil {
+		t.Fatal(err)
+	}
+	defer s.Fini()
+	s.SetSize(100, 30)
+	v := newTUI(sv, me, s)
+	if err := v.open("#general"); err != nil {
+		t.Fatal(err)
+	}
+	v.render()
+	kept := v.rows
+	if len(kept) == 0 {
+		t.Fatal("no rows laid out")
+	}
+	for _, r := range "hello" {
+		v.handle(tcell.NewEventKey(tcell.KeyRune, r, tcell.ModNone))
+		v.render()
+	}
+	if &v.rows[0] != &kept[0] {
+		t.Fatal("typing laid the messages out again")
+	}
+	if _, _, err := st.InsertMessage(1, randy.ID, "", "a new one", nil, key); err != nil {
+		t.Fatal(err)
+	}
+	v.poll()
+	v.render()
+	if &v.rows[0] == &kept[0] {
+		t.Fatal("a new message did not lay the messages out again")
+	}
+	if !strings.Contains(strings.Join(screenText(s), "\n"), "a new one") {
+		t.Fatal("the new message is not on screen")
+	}
+	kept = v.rows
+	s.SetSize(80, 30)
+	v.render()
+	if &v.rows[0] == &kept[0] {
+		t.Fatal("a new width did not lay the messages out again")
+	}
+}
+
+// BenchmarkKeyDraw: a key press's draw with a hundred long messages.
+func BenchmarkKeyDraw(b *testing.B) {
+	dir := b.TempDir()
+	line, _ := store.NewKeyLine(1)
+	os.WriteFile(filepath.Join(dir, "key"), []byte(line), 0o640)
+	st, _ := store.Open(filepath.Join(dir, "rt.db"), filepath.Join(dir, "key"))
+	defer st.Close()
+	sv := chat.New(st)
+	randy, key, _, _ := sv.NewPerson("randy", "owner", 0)
+	me := chat.Caller{Member: randy, Scope: "rw", Via: "cli", Key: key}
+	long := strings.Repeat("a long line of chat text, ", 200)
+	for i := 1; i <= 100; i++ {
+		st.InsertMessage(1, randy.ID, "", long, nil, key)
+	}
+	s := tcell.NewSimulationScreen("UTF-8")
+	s.Init()
+	defer s.Fini()
+	s.SetSize(120, 40)
+	v := newTUI(sv, me, s)
+	v.open("#general")
+	v.render()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		v.handle(tcell.NewEventKey(tcell.KeyRune, 'x', tcell.ModNone))
+		v.render()
+	}
+}
