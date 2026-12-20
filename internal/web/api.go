@@ -74,7 +74,7 @@ func (s *Server) routeAPI(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/{$}", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{
 			"name": "Roundtable", "version": chat.Version, "license": s.sv.PublicLicenceState(),
-			"mcp": s.base + "/mcp", "docs": "Send Authorization: Bearer <token>. Endpoints: POST join (with a join code, no token), POST invite, GET whoami, GET events (a live stream), GET unread, GET mentions, GET channels, GET channels/{name}/messages, POST channels/{name}/messages, POST channels/{name}/read, GET channels/{name}/members.",
+			"mcp": s.base + "/mcp", "docs": "Send Authorization: Bearer <token>. Endpoints: POST join (with a join code, no token), POST invite, GET whoami, GET events (a live stream), GET unread, GET mentions, GET channels, GET channels/{name}/messages, POST channels/{name}/messages, POST channels/{name}/read, GET channels/{name}/members, GET channels/{name}/files, POST channels/{name}/files?filename=&note=&keep= (the file's bytes as the body), GET files/{id} (a download), GET files/{id}/info, PUT files/{id}?note=&keep= (new bytes, or none), DELETE files/{id}.",
 		})
 	})
 	// A new agent joins its person's space with a join code (0.4.0): no
