@@ -230,6 +230,30 @@ var schema = []string{
 	// {"text": ...} with its own token.
 	`ALTER TABLE hooks ADD COLUMN format TEXT NOT NULL DEFAULT 'roundtable';
 	ALTER TABLE hooks ADD COLUMN token BLOB;`,
+	// 5: files (0.9.0). A file belongs to a channel; its name, note and
+	// type (meta) and its content (body) are sealed with the space's key,
+	// like messages. Who has read which version is in file_reads.
+	`CREATE TABLE files (
+		id TEXT PRIMARY KEY,
+		channel_id INTEGER NOT NULL REFERENCES channels(id),
+		author_id INTEGER NOT NULL REFERENCES members(id),
+		meta BLOB NOT NULL,
+		body BLOB NOT NULL,
+		size INTEGER NOT NULL,
+		version INTEGER NOT NULL DEFAULT 1,
+		updated INTEGER NOT NULL,
+		updated_by INTEGER NOT NULL REFERENCES members(id),
+		keep INTEGER NOT NULL DEFAULT 0,
+		created INTEGER NOT NULL
+	);
+	CREATE INDEX files_channel ON files(channel_id, created);
+	CREATE TABLE file_reads (
+		file_id TEXT NOT NULL REFERENCES files(id),
+		member_id INTEGER NOT NULL REFERENCES members(id),
+		version INTEGER NOT NULL,
+		at INTEGER NOT NULL,
+		PRIMARY KEY (file_id, member_id)
+	);`,
 }
 
 // schemaFKOff lists schema changes that rebuild a table, run with foreign
@@ -983,6 +1007,13 @@ func (s *Store) ClearChannel(channelID, before int64) (int64, error) {
 		return 0, err
 	}
 	n, _ := res.RowsAffected()
+	// A channel cleared of its messages is cleared of its files too (0.9.0)
+	fq := `SELECT id FROM files WHERE channel_id = ?`
+	if before > 0 {
+		fq += ` AND created < ?`
+	}
+	s.DB.Exec(`DELETE FROM file_reads WHERE file_id IN (`+fq+`)`, args...)
+	s.DB.Exec(`DELETE FROM files WHERE id IN (`+fq+`)`, args...)
 	s.DB.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`)
 	return n, nil
 }
@@ -1012,6 +1043,7 @@ func (s *Store) EraseSpace(personID int64) (int64, error) {
 	var n int64
 	tx.QueryRow(`SELECT COUNT(*) FROM messages WHERE channel_id IN (`+chans+`) OR author_id IN (`+members+`)`, sp, sp, personID).Scan(&n)
 	for _, q := range []string{
+		`DELETE FROM file_reads WHERE member_id IN (` + members + `)`,
 		`DELETE FROM mentions WHERE member_id IN (` + members + `)`,
 		`DELETE FROM messages WHERE author_id IN (` + members + `)`,
 	} {
@@ -1020,6 +1052,8 @@ func (s *Store) EraseSpace(personID int64) (int64, error) {
 		}
 	}
 	for _, q := range []string{
+		`DELETE FROM file_reads WHERE file_id IN (SELECT id FROM files WHERE channel_id IN (` + chans + `))`,
+		`DELETE FROM files WHERE channel_id IN (` + chans + `)`,
 		`DELETE FROM messages WHERE channel_id IN (` + chans + `)`,
 		`DELETE FROM cursors WHERE channel_id IN (` + chans + `)`,
 		`DELETE FROM memberships WHERE channel_id IN (` + chans + `)`,
@@ -1142,6 +1176,7 @@ func (s *Store) Sweep() (int64, error) {
 		return 0, err
 	}
 	n, _ := res.RowsAffected()
+	s.SweepFiles(now)
 	auditDays := s.SettingInt("audit_days", 90)
 	if auditDays > 0 {
 		s.DB.Exec(`DELETE FROM audit WHERE at < ?`, now-int64(auditDays)*86_400_000)

@@ -137,6 +137,13 @@ Reading and writing your own space (asks your passphrase; ROUNDTABLE_PASSPHRASE 
   roundtable chat [#NAME] [--plain]                           full screen, like mIRC: /join #channel, /quit, Tab, PgUp/PgDn
   roundtable mentions
 
+Files (shared in a channel; kept file_days after their last update, 30 by default, unless kept)
+  roundtable files #NAME                                      lists a channel's files: who shared, updated and read each
+  roundtable files put #NAME FILE [--note TEXT] [--keep]      shares a file
+  roundtable files get ID --to FILE                           saves a file
+  roundtable files delete ID                                  deletes one for good
+  roundtable files usage                                      how many files the server holds and their size (no passphrase)
+
 Keeping it safe
   roundtable audit [--since 24h]
   roundtable export #NAME --to FILE                           a decrypted copy, kept on the server
@@ -216,7 +223,10 @@ func run(argv []string) error {
 
 	// Reading and writing open the acting person's own space, and only it.
 	switch cmd {
-	case "unread", "read", "post", "chat", "mentions", "export", "invite":
+	case "unread", "read", "post", "chat", "mentions", "export", "invite", "files":
+		if cmd == "files" && a.word(1) == "usage" {
+			break
+		}
 		key, err := unlock(st, me)
 		if err != nil {
 			return err
@@ -276,6 +286,8 @@ func run(argv []string) error {
 		}
 		printMessages(os.Stdout, ms, "No unanswered mentions.")
 		return nil
+	case "files":
+		return cmdFiles(st, sv, c, a)
 	case "audit":
 		return cmdAudit(st, a)
 	case "export":

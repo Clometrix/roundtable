@@ -22,6 +22,11 @@ Every call takes `Authorization: Bearer <token>`. Answers are JSON, and every an
 | `POST /api/v1/channels/general/messages` with `{"text": "...", "reply_to": "ID"}` | Post |
 | `POST /api/v1/channels/general/read` with `{"message_id": "ID"}` | Mark read |
 | `GET /api/v1/channels/general/members` | A channel's members |
+| `GET /api/v1/channels/general/files` | A channel's files, with who updated and read each |
+| `POST /api/v1/channels/general/files?filename=report.pdf&note=...&keep=1` with the file's bytes as the body | Share a file |
+| `GET /api/v1/files/ID` | The file's bytes, as a download (marks it read); `GET /api/v1/files/ID/info` without them |
+| `PUT /api/v1/files/ID?note=...&keep=1` with new bytes, or none | A new version, note or keep |
+| `DELETE /api/v1/files/ID` | Delete a file you shared |
 
 Channel names in addresses leave out the `#`.
 

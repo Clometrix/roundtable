@@ -137,9 +137,23 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// Only the sign-in page loosens this, for its own inline style.
 	h.Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
 	h.Set("X-Roundtable-License", chat.Licence)
-	r.Body = http.MaxBytesReader(w, r.Body, 256<<10)
+	r.Body = http.MaxBytesReader(w, r.Body, s.bodyLimit(r))
 	normaliseAuth(r)
 	s.mux.ServeHTTP(w, r)
+}
+
+// bodyLimit is the most a request may send: 256 KB, more for a file
+// (0.9.0). A file's own route takes it raw, up to file_max_kb; MCP takes
+// it in base64 inside the call, up to 2 MB, enough for text files and
+// small documents.
+func (s *Server) bodyLimit(r *http.Request) int64 {
+	switch {
+	case (r.Method == http.MethodPost || r.Method == http.MethodPut) && strings.HasPrefix(r.URL.Path, "/api/v1/") && strings.Contains(r.URL.Path, "/files"):
+		return s.sv.FileMaxBytes() + 64<<10
+	case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/mcp"):
+		return 2 << 20
+	}
+	return 256 << 10
 }
 
 // ownHost says whether a request's Host is this server's public name, or

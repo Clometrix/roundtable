@@ -5,6 +5,8 @@ package web
 
 import (
 	"encoding/json"
+	"io"
+	"mime"
 	"net/http"
 	"strconv"
 	"strings"
@@ -190,6 +192,88 @@ func (s *Server) routeAPI(mux *http.ServeMux) {
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]string{"read_up_to": id})
+	}))
+	// Files (0.9.0). The content goes raw in the body, and comes back raw,
+	// always as a download: nothing here is shown in a browser.
+	mux.Handle("GET /api/v1/channels/{name}/files", authed(func(w http.ResponseWriter, r *http.Request, c chat.Caller) {
+		fs, err := s.sv.Files(c, r.PathValue("name"))
+		if err != nil {
+			apiError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"files": fs})
+	}))
+	mux.Handle("POST /api/v1/channels/{name}/files", authed(func(w http.ResponseWriter, r *http.Request, c chat.Caller) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			writeJSON(w, http.StatusRequestEntityTooLarge, map[string]string{"error": "the file is over the limit of " + chat.Size(s.sv.FileMaxBytes())})
+			return
+		}
+		q := r.URL.Query()
+		f, err := s.sv.PutFile(c, r.PathValue("name"), q.Get("filename"), q.Get("note"), body, q.Get("keep") == "1" || q.Get("keep") == "true")
+		if err != nil {
+			apiError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusCreated, f)
+	}))
+	mux.Handle("GET /api/v1/files/{id}", authed(func(w http.ResponseWriter, r *http.Request, c chat.Caller) {
+		f, content, err := s.sv.GetFile(c, r.PathValue("id"))
+		if err != nil {
+			apiError(w, err)
+			return
+		}
+		h := w.Header()
+		h.Set("Content-Type", "application/octet-stream")
+		h.Set("X-Roundtable-File-Type", f.Type)
+		h.Set("X-Roundtable-File-Version", strconv.Itoa(f.Version))
+		h.Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": f.Name}))
+		w.WriteHeader(http.StatusOK)
+		w.Write(content)
+	}))
+	mux.Handle("GET /api/v1/files/{id}/info", authed(func(w http.ResponseWriter, r *http.Request, c chat.Caller) {
+		fs, err := s.sv.FileInfo(c, r.PathValue("id"))
+		if err != nil {
+			apiError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, fs)
+	}))
+	mux.Handle("PUT /api/v1/files/{id}", authed(func(w http.ResponseWriter, r *http.Request, c chat.Caller) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			writeJSON(w, http.StatusRequestEntityTooLarge, map[string]string{"error": "the file is over the limit of " + chat.Size(s.sv.FileMaxBytes())})
+			return
+		}
+		q := r.URL.Query()
+		var note *string
+		if q.Has("note") {
+			n := q.Get("note")
+			note = &n
+		}
+		var keep *bool
+		if q.Has("keep") {
+			k := q.Get("keep") == "1" || q.Get("keep") == "true"
+			keep = &k
+		}
+		var content []byte
+		if len(body) > 0 {
+			content = body
+		}
+		f, err := s.sv.UpdateFile(c, r.PathValue("id"), note, content, keep)
+		if err != nil {
+			apiError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, f)
+	}))
+	mux.Handle("DELETE /api/v1/files/{id}", authed(func(w http.ResponseWriter, r *http.Request, c chat.Caller) {
+		f, err := s.sv.DeleteFile(c, r.PathValue("id"))
+		if err != nil {
+			apiError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]string{"deleted": f.ID})
 	}))
 	mux.Handle("GET /api/v1/channels/{name}/members", authed(func(w http.ResponseWriter, r *http.Request, c chat.Caller) {
 		ms, err := s.sv.Members(c, r.PathValue("name"))

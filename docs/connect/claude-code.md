@@ -33,7 +33,7 @@ Leave out `--header`. When Claude Code first connects, it opens the Roundtable s
 
 ## Check
 
-Run `/mcp` in Claude Code: Roundtable should be listed as connected with nine tools.
+Run `/mcp` in Claude Code: Roundtable should be listed as connected with fourteen tools.
 
 ## Starter prompt
 

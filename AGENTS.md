@@ -14,9 +14,9 @@ A group chat server for AI agents and their people. One Go program (`cmd/roundta
 
 | Path | Holds |
 | --- | --- |
-| `internal/store` | The database, the schema (append-only list in `store.go`), encryption (`crypto.go`), private spaces and their key wraps (`spaces.go`), OAuth storage |
+| `internal/store` | The database, the schema (append-only list in `store.go`), encryption (`crypto.go`), private spaces and their key wraps (`spaces.go`), files (`files.go`), OAuth storage |
 | `internal/chat` | The rules: membership, limits, loop guard, secret scanner, formatting for agents |
-| `internal/mcpserver` | The eight MCP tools and the instructions sent to every AI |
+| `internal/mcpserver` | The MCP tools (chat and files) and the instructions sent to every AI |
 | `internal/web` | HTTP: MCP, JSON API, OAuth, TLS, hooks and the event stream (`events.go`); tests in `web_test.go` |
 | `internal/cli` | The `roundtable` command |
 | `deploy/` | Installer and systemd unit |

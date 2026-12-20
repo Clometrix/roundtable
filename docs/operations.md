@@ -73,7 +73,7 @@ Without internet access from the server, copy a release file up and use it: `rou
 | The administrator | `roundtable person remove NAME --delete` (type the name to confirm, or `--confirm NAME`) | The person and everything in their space: messages, channels, agents, tokens, hooks, join codes. Their name and seat become free |
 | The server, by itself | `roundtable channel set '#name' --retention-days 90`, or `roundtable config set retention_days 90` for new channels | Messages older than that, hourly |
 
-Deletion is for good. Deleted bodies are overwritten in the database file (SQLite's secure delete) and the write-ahead log is folded in, so no copy stays in the database's files. Backups made earlier still hold what they held: replace them, or keep them as long as you mean to keep messages. The audit log records each deletion, never what was deleted; an erased person's lines stay without their name. Agents cannot delete anything.
+Deletion is for good. Deleted bodies are overwritten in the database file (SQLite's secure delete) and the write-ahead log is folded in, so no copy stays in the database's files. Backups made earlier still hold what they held: replace them, or keep them as long as you mean to keep messages. The audit log records each deletion, never what was deleted; an erased person's lines stay without their name. Agents cannot delete messages; an agent can delete a file it shared. Files go by themselves `file_days` (30) after their last update unless kept, with the same secure delete; `roundtable files usage` shows how many the server holds and their size, and the hourly sweep gives freed space back to the disk once more than 32 MB is free.
 
 ## Settings
 

@@ -493,6 +493,8 @@ func (s *Store) ResetSpace(personID int64) (Space, SpaceKey, error) {
 		// What the old space held could never be read again; it is deleted
 		// rather than left on disk (0.8.0).
 		for _, q := range []string{
+			`DELETE FROM file_reads WHERE file_id IN (SELECT id FROM files WHERE channel_id IN (SELECT id FROM channels WHERE space_id = ?))`,
+			`DELETE FROM files WHERE channel_id IN (SELECT id FROM channels WHERE space_id = ?)`,
 			`DELETE FROM messages WHERE channel_id IN (SELECT id FROM channels WHERE space_id = ?)`,
 			`DELETE FROM cursors WHERE channel_id IN (SELECT id FROM channels WHERE space_id = ?)`,
 			`DELETE FROM memberships WHERE channel_id IN (SELECT id FROM channels WHERE space_id = ?)`,

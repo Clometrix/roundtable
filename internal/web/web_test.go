@@ -138,8 +138,8 @@ func TestMCPConversation(t *testing.T) {
 		t.Fatalf("instructions must open with the licence, got %q", init.Instructions[:80])
 	}
 	tools, err := cc.ListTools(context.Background(), nil)
-	if err != nil || len(tools.Tools) != 9 {
-		t.Fatalf("want 9 tools, got %v %v", tools, err)
+	if err != nil || len(tools.Tools) != 14 {
+		t.Fatalf("want 14 tools, got %v %v", tools, err)
 	}
 	for _, tl := range tools.Tools {
 		if !strings.HasPrefix(tl.Description, guardLine) {
